@@ -1,0 +1,65 @@
+# Two hostnames: the application (MCP, API, dashboard) and the public reader.
+# The reader host also gets AIFOLIO_PUBLIC_HOSTS in the ConfigMap, so the app
+# itself serves nothing but /d/*, /healthz and /readyz there.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: aifolio
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: 64m
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "180"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [aifolio.example.com, read.aifolio.example.com]
+      secretName: aifolio-tls
+  rules:
+    - host: aifolio.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: aifolio-api
+                port:
+                  name: http
+  defaultBackend:
+    service:
+      name: aifolio-api
+      port:
+        name: http
+---
+# The public host strips credentials at the edge: a reader request never
+# carries a session cookie or a bearer token into the application.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: aifolio-reader
+  annotations:
+    nginx.ingress.kubernetes.io/configuration-snippet: |
+      more_clear_headers "Cookie" "Authorization";
+    nginx.ingress.kubernetes.io/proxy-hide-headers: "Set-Cookie"
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [read.aifolio.example.com]
+      secretName: aifolio-tls
+  rules:
+    - host: read.aifolio.example.com
+      http:
+        paths:
+          - path: /d/
+            pathType: Prefix
+            backend:
+              service:
+                name: aifolio-api
+                port:
+                  name: http
+          - path: /healthz
+            pathType: Exact
+            backend:
+              service:
+                name: aifolio-api
+                port:
+                  name: http

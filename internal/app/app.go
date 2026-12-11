@@ -1,0 +1,269 @@
+// Package app wires the service together: storage, auth, the HTTP surface
+// and the build worker. The CLI and the tests are its only clients.
+package app
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/BeatleZhis/AIFolio/internal/domain"
+
+	"github.com/BeatleZhis/AIFolio/internal/accounts"
+	"github.com/BeatleZhis/AIFolio/internal/api"
+	"github.com/BeatleZhis/AIFolio/internal/artifacts"
+	"github.com/BeatleZhis/AIFolio/internal/auth"
+	"github.com/BeatleZhis/AIFolio/internal/auth/ldap"
+	"github.com/BeatleZhis/AIFolio/internal/auth/oidc"
+	"github.com/BeatleZhis/AIFolio/internal/build"
+	"github.com/BeatleZhis/AIFolio/internal/build/k8sjob"
+	"github.com/BeatleZhis/AIFolio/internal/config"
+	"github.com/BeatleZhis/AIFolio/internal/mcpserver"
+	"github.com/BeatleZhis/AIFolio/internal/onboarding"
+	"github.com/BeatleZhis/AIFolio/internal/render"
+	"github.com/BeatleZhis/AIFolio/internal/store"
+	"github.com/BeatleZhis/AIFolio/internal/store/blobpg"
+	"github.com/BeatleZhis/AIFolio/internal/store/blobs3"
+	"github.com/BeatleZhis/AIFolio/internal/web"
+	"github.com/BeatleZhis/AIFolio/internal/worker"
+)
+
+type Options struct {
+	Cfg     *config.Config
+	Version string
+	// Now overrides the clock, for tests.
+	Now func() time.Time
+}
+
+type App struct {
+	Cfg         *config.Config
+	version     string
+	Store       store.Store
+	Svc         *artifacts.Service
+	Accounts    *accounts.Accounts
+	Sessions    *auth.SessionManager
+	Verifiers   auth.Chain
+	Providers   []auth.LoginProvider
+	OAuthIssuer string
+	blobs       store.BlobStore
+	closers     []io.Closer
+}
+
+// Open connects to storage, applies migrations and builds every component.
+func Open(ctx context.Context, o Options) (*App, error) {
+	cfg := o.Cfg
+	if err := cfg.Validate(""); err != nil {
+		return nil, err
+	}
+	st, err := store.Open(ctx, store.MetaConfig{Driver: cfg.Meta.Driver, SQLitePath: cfg.Meta.SQLitePath, PostgresDSN: cfg.Meta.PostgresDSN})
+	if err != nil {
+		return nil, err
+	}
+	if err := st.Migrate(ctx); err != nil {
+		st.Close()
+		return nil, err
+	}
+	blobs, err := openBlobs(ctx, cfg)
+	if err != nil {
+		st.Close()
+		return nil, err
+	}
+	a := &App{Cfg: cfg, version: o.Version, Store: st, blobs: blobs, closers: []io.Closer{st}}
+	if c, ok := blobs.(io.Closer); ok {
+		a.closers = append(a.closers, c)
+	}
+	bodies := &store.Bodies{Blobs: blobs, InlineMax: cfg.Blob.InlineMax}
+	a.Svc = artifacts.New(artifacts.Deps{Store: st, Bodies: bodies, Limits: cfg.Limits, BaseURL: cfg.PublicBaseURL,
+		TransferSecret: cfg.TransferSecret, TotalDeadline: cfg.Build.TotalDeadline, Now: o.Now})
+	a.Accounts = accounts.New(accounts.Deps{Store: st, AdminEmails: cfg.Auth.AdminEmails, AllowSignup: cfg.Auth.OIDC.AllowSignup, Now: o.Now})
+	a.Sessions = &auth.SessionManager{Store: st, Secure: strings.HasPrefix(cfg.PublicBaseURL, "https://"), TTL: cfg.Auth.SessionTTL}
+
+	pat := auth.NewPATVerifier(st, o.Now)
+	pat.Touch = func(id string) { a.Accounts.Touch(context.Background(), id) }
+	a.Verifiers = auth.Chain{pat}
+	for _, name := range cfg.Auth.LoginProviders {
+		switch name {
+		case "oidc":
+			ocfg := oidc.Config{Issuer: cfg.Auth.OIDC.Issuer, ClientID: cfg.Auth.OIDC.ClientID, ClientSecret: cfg.Auth.OIDC.ClientSecret,
+				Scopes: cfg.Auth.OIDC.Scopes, RoleClaim: cfg.Auth.OIDC.RoleClaim, Audience: cfg.PublicBaseURL + "/mcp",
+				PublicBaseURL: cfg.PublicBaseURL, RedirectPath: "/login/oidc/callback"}
+			verifier, err := oidc.NewVerifier(ctx, ocfg, a.resolveOIDC)
+			if err != nil {
+				a.Close()
+				return nil, err
+			}
+			provider, err := oidc.NewProvider(ctx, ocfg, cfg.Auth.SessionSecret, o.Now)
+			if err != nil {
+				a.Close()
+				return nil, err
+			}
+			a.Verifiers = append(a.Verifiers, verifier)
+			a.Providers = append(a.Providers, provider)
+			a.OAuthIssuer = cfg.Auth.OIDC.Issuer
+		case "ldap":
+			l := cfg.Auth.LDAP
+			provider, err := ldap.NewProvider(ldap.Config{URL: l.URL, BindDN: l.BindDN, BindPassword: l.BindPassword, BaseDN: l.BaseDN,
+				UserFilter: l.UserFilter, GroupBaseDN: l.GroupBaseDN, GroupFilter: l.GroupFilter, StartTLS: l.StartTLS,
+				InsecureSkipVerify: l.InsecureSkipVerify, RoleGroups: l.RoleGroups})
+			if err != nil {
+				a.Close()
+				return nil, err
+			}
+			a.Providers = append(a.Providers, provider)
+		}
+	}
+	return a, nil
+}
+
+// resolveOIDC binds a verified token to a user and to that OAuth client's
+// connection, so every client of one account sees the same artifacts.
+func (a *App) resolveOIDC(ctx context.Context, id *auth.Identity, clientID string) (*auth.Principal, error) {
+	user, err := a.Accounts.Provision(ctx, *id)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := a.Accounts.OAuthConnection(ctx, user.ID, clientID)
+	if err != nil {
+		return nil, err
+	}
+	return &auth.Principal{UserID: user.ID, Kind: auth.KindAgent, Email: user.Email, Name: user.DisplayName, Roles: user.Roles, ConnectionID: conn.ID, Via: "oidc"}, nil
+}
+
+func openBlobs(ctx context.Context, cfg *config.Config) (store.BlobStore, error) {
+	switch cfg.Blob.Driver {
+	case "postgres":
+		return blobpg.Open(ctx, cfg.Meta.PostgresDSN)
+	case "s3":
+		return blobs3.New(ctx, cfg.Blob.S3)
+	default:
+		return store.NewDiskBlobs(cfg.Blob.DiskDir)
+	}
+}
+
+// Handler builds the full HTTP surface. On the public hosts only the reader
+// (and the probes) exist, so a reader hostname can never reach the dashboard.
+func (a *App) Handler(ready func() error) http.Handler {
+	cfg := a.Cfg
+	mux := http.NewServeMux()
+	mcp := mcpserver.New(mcpserver.Deps{Svc: a.Svc, Base: cfg.PublicBaseURL, Version: a.version,
+		MaxBody: cfg.Limits.MaxSourceBytes*2 + (1 << 20)})
+	api.New(api.Deps{Cfg: cfg, Svc: a.Svc, Verifiers: a.Verifiers, MCP: mcp, OAuthIssuer: a.OAuthIssuer, OAuthScopes: cfg.Auth.OIDC.Scopes}).Register(mux, ready)
+	dashboard, err := web.New(web.Deps{Cfg: cfg, Svc: a.Svc, Accounts: a.Accounts, Sessions: a.Sessions, Providers: a.Providers, DevLoginEmail: cfg.Auth.DevLoginEmail, Onboard: a.onboard})
+	if err != nil {
+		panic(err)
+	}
+	dashboard.Register(mux)
+
+	public := map[string]bool{}
+	for _, h := range cfg.PublicHosts {
+		public[strings.ToLower(h)] = true
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(public) > 0 && public[hostname(r.Host)] {
+			p := r.URL.Path
+			if !strings.HasPrefix(p, "/d/") && p != "/healthz" && p != "/readyz" {
+				http.NotFound(w, r)
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func hostname(host string) string {
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		return strings.ToLower(h)
+	}
+	return strings.ToLower(host)
+}
+
+// Worker returns a worker using the configured executor.
+func (a *App) Worker() (*worker.Worker, error) {
+	cfg := a.Cfg
+	var exec build.Executor
+	var err error
+	switch cfg.Build.Executor {
+	case "k8sjob":
+		k := cfg.Build.K8s
+		exec, err = k8sjob.NewExecutor(k8sjob.Options{Namespace: k.Namespace, RendererImage: k.RendererImage, TransferImage: k.TransferImage,
+			ServiceAccount: k.ServiceAccount, ImagePullSecrets: k.ImagePullSecrets, TransferURL: k.TransferURL,
+			RenderTimeout: cfg.Build.RenderTimeout, TotalDeadline: cfg.Build.TotalDeadline})
+		if err != nil {
+			return nil, err
+		}
+	default:
+		// In-process renders: development and tests only, the host is not isolated from the renderer.
+		exec = &build.Local{Transfer: a.Svc.InProcessTransfer(), Options: render.Options{QuartoBin: cfg.Build.QuartoBin,
+			VendorDir: cfg.Build.VendorDir, Timeout: cfg.Build.RenderTimeout, MaxHTML: cfg.Limits.MaxHTMLBytes}}
+	}
+	return worker.New(worker.Deps{Svc: a.Svc, Store: a.Store, Executor: exec, MaxRunning: cfg.Build.MaxRunning, PollInterval: cfg.Build.PollInterval,
+		TotalDeadline: cfg.Build.TotalDeadline, StagingTTL: cfg.Build.StagingTTL, Log: slog.Default().With("component", "worker")}), nil
+}
+
+// Close releases storage.
+func (a *App) Close() error {
+	var errs []error
+	for i := len(a.closers) - 1; i >= 0; i-- {
+		if a.closers[i] != nil {
+			if err := a.closers[i].Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// onboard publishes the welcome document for a user; it is idempotent, so
+// every login may call it.
+func (a *App) onboard(ctx context.Context, userID string) error {
+	_, err := a.Onboard(ctx, userID)
+	return err
+}
+
+// Onboard seeds the welcome document through the user's system connection.
+func (a *App) Onboard(ctx context.Context, userID string) (*artifacts.Published, error) {
+	conn, err := a.Accounts.SystemConnection(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	p := &auth.Principal{UserID: userID, Kind: auth.KindAgent, Name: conn.Label, ConnectionID: conn.ID, Via: "system"}
+	return a.Svc.Publish(ctx, artifacts.PublishInput{Principal: p, IdempotencyKey: onboarding.IDempotencyKey,
+		Source: artifacts.Source{Filename: "overview.md", Data: []byte(onboarding.Overview(a.Cfg.PublicBaseURL)), Format: domain.FormatMarkdown}})
+}
+
+// OnboardAll seeds the document for every account that has no artifacts yet,
+// so an upgrade introduces it to existing users exactly once.
+func (a *App) OnboardAll(ctx context.Context) error {
+	var users []domain.User
+	err := a.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
+		var err error
+		users, err = q.ListUsers(ctx)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	for i := range users {
+		var n int64
+		err := a.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
+			var err error
+			n, err = q.CountArtifacts(ctx, users[i].ID)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			continue
+		}
+		if _, err := a.Onboard(ctx, users[i].ID); err != nil {
+			slog.WarnContext(ctx, "onboarding failed", "user", users[i].ID, "err", err)
+		}
+	}
+	return nil
+}

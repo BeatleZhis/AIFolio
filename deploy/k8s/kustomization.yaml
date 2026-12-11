@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: aifolio
+resources:
+  - namespace.yaml
+  - postgres.yaml
+  - config.yaml
+  - external-secret.yaml
+  - rbac.yaml
+  - api.yaml
+  - worker.yaml
+  - ingress.yaml
+  - networkpolicy.yaml
+images:
+  - name: aifolio
+    newName: ghcr.io/beatlezhis/aifolio
+    newTag: latest
+  - name: aifolio-renderer
+    newName: ghcr.io/beatlezhis/aifolio-renderer
+    newTag: latest

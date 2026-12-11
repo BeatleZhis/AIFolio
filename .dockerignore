@@ -1,0 +1,7 @@
+.git
+data
+*.db
+*.db-*
+.env
+deploy/k8s
+README.md

@@ -1,0 +1,22 @@
+# Metadata lives in an existing CloudNativePG cluster; the service owns one
+# database. Point AIFOLIO_META_POSTGRES_DSN at the -rw service.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: aifolio-pg
+spec:
+  instances: 2
+  enableSuperuserAccess: false
+  storage:
+    size: 10Gi
+  bootstrap:
+    initdb:
+      database: aifolio
+      owner: aifolio
+  backup:
+    barmanObjectStore:
+      destinationPath: s3://aifolio-backups/postgres
+      endpointURL: http://minio.minio.svc:9000
+      wal:
+        compression: gzip
+    retentionPolicy: "14d"

@@ -1,0 +1,435 @@
+// Package web serves the public reader and the dashboard.
+package web
+
+import (
+	"context"
+	"errors"
+	"html/template"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/BeatleZhis/AIFolio/internal/accounts"
+	"github.com/BeatleZhis/AIFolio/internal/artifacts"
+	"github.com/BeatleZhis/AIFolio/internal/auth"
+	"github.com/BeatleZhis/AIFolio/internal/config"
+	"github.com/BeatleZhis/AIFolio/internal/domain"
+)
+
+type Deps struct {
+	Cfg       *config.Config
+	Svc       *artifacts.Service
+	Accounts  *accounts.Accounts
+	Sessions  *auth.SessionManager
+	Providers []auth.LoginProvider
+	// DevLoginEmail enables GET /login/dev for that account (loopback only).
+	DevLoginEmail string
+	// Onboard publishes the welcome document for a user; idempotent, may be nil.
+	Onboard func(ctx context.Context, userID string) error
+}
+
+type Web struct {
+	d    Deps
+	tmpl map[string]*template.Template
+}
+
+// New parses the templates.
+func New(d Deps) (*Web, error) {
+	funcs := template.FuncMap{
+		"label": func(id string) string {
+			switch id {
+			case "oidc":
+				return "SSO (OIDC)"
+			case "ldap":
+				return "LDAP"
+			default:
+				return id
+			}
+		},
+		"short": func(s string) string {
+			if len(s) > 8 {
+				return s[:8]
+			}
+			return s
+		},
+	}
+	w := &Web{d: d, tmpl: map[string]*template.Template{}}
+	for name, body := range map[string]string{"login": loginTmpl, "list": listTmpl, "detail": detailTmpl, "connections": connectionsTmpl, "created": createdTmpl, "error": errorTmpl} {
+		t, err := template.New(name).Funcs(funcs).Parse("{{define \"css\"}}" + style + "{{end}}" + layout + body)
+		if err != nil {
+			return nil, err
+		}
+		w.tmpl[name] = t
+	}
+	return w, nil
+}
+
+// Register mounts the reader and the dashboard routes.
+func (w *Web) Register(mux *http.ServeMux) {
+	for _, method := range []string{"GET", "HEAD"} {
+		mux.HandleFunc(method+" /d/{id}", w.canonical)
+		mux.HandleFunc(method+" /d/{id}/", w.reader)
+	}
+	mux.HandleFunc("GET /", w.home)
+	mux.HandleFunc("GET /login", w.login)
+	if w.d.DevLoginEmail != "" {
+		mux.HandleFunc("GET /login/dev", w.devLogin)
+	}
+	mux.HandleFunc("POST /logout", w.logout)
+	for _, p := range w.d.Providers {
+		p := p
+		mux.HandleFunc("GET /login/"+p.Name(), func(res http.ResponseWriter, r *http.Request) {
+			w.begin(res, r, p)
+		})
+		mux.HandleFunc("POST "+p.CallbackPath(), func(res http.ResponseWriter, r *http.Request) {
+			w.finish(res, r, p)
+		})
+		if p.CallbackPath() != "/login/"+p.Name() {
+			mux.HandleFunc("GET "+p.CallbackPath(), func(res http.ResponseWriter, r *http.Request) {
+				w.finish(res, r, p)
+			})
+		}
+	}
+	mux.HandleFunc("GET /dashboard", w.page(w.list))
+	mux.HandleFunc("GET /dashboard/artifacts/{id}", w.page(w.detail))
+	mux.HandleFunc("GET /dashboard/connections", w.page(w.connections))
+	mux.HandleFunc("POST /dashboard/connections", w.post(w.createConnection))
+	mux.HandleFunc("POST /dashboard/connections/{id}/revoke", w.post(w.revokeConnection))
+	mux.HandleFunc("POST /dashboard/artifacts/{id}/delete", w.post(w.delete))
+	mux.HandleFunc("POST /dashboard/artifacts/{id}/restore", w.post(w.restore))
+	mux.HandleFunc("POST /dashboard/artifacts/{id}/rollback", w.post(w.rollback))
+}
+
+type pageData struct {
+	DevLogin    bool
+	Title       string
+	User        *domain.User
+	CSRF        string
+	BaseURL     string
+	Providers   []string
+	Flash       string
+	Artifact    artifacts.ArtifactInfo
+	Artifacts   []artifacts.ArtifactInfo
+	Revisions   []artifacts.BuildInfo
+	Connections []connectionView
+	Token       string
+	Label       string
+	ExpiresAt   string
+	Deleted     bool
+	Message     string
+}
+
+type connectionView struct {
+	ID         string
+	Label      string
+	Kind       string
+	CreatedAt  string
+	ExpiresAt  string
+	LastUsedAt string
+}
+
+func principalOf(u *domain.User) *auth.Principal {
+	return &auth.Principal{UserID: u.ID, Kind: auth.KindHuman, Email: u.Email, Name: u.DisplayName, Roles: u.Roles, Via: "session"}
+}
+
+// page guards a dashboard GET with the session and renders with the CSRF token.
+func (w *Web) page(fill func(r *http.Request, p *auth.Principal, data *pageData) (string, error)) http.HandlerFunc {
+	return func(res http.ResponseWriter, r *http.Request) {
+		_, user, err := w.d.Sessions.Load(r)
+		if err != nil {
+			http.Redirect(res, r, "/login", http.StatusSeeOther)
+			return
+		}
+		data := &pageData{User: user, CSRF: w.d.Sessions.EnsureCSRF(res, r), BaseURL: w.d.Cfg.PublicBaseURL}
+		name, err := fill(r, principalOf(user), data)
+		if err != nil {
+			w.fail(res, r, err)
+			return
+		}
+		w.render(res, http.StatusOK, name, data)
+	}
+}
+
+// post guards a state-changing dashboard request with the session and CSRF.
+func (w *Web) post(fn func(r *http.Request, p *auth.Principal) (string, error)) http.HandlerFunc {
+	return func(res http.ResponseWriter, r *http.Request) {
+		_, user, err := w.d.Sessions.Load(r)
+		if err != nil {
+			http.Redirect(res, r, "/login", http.StatusSeeOther)
+			return
+		}
+		if err := w.d.Sessions.CheckCSRF(r); err != nil {
+			w.fail(res, r, err)
+			return
+		}
+		next, err := fn(r.WithContext(context.WithValue(r.Context(), writerKey{}, res)), principalOf(user))
+		if errors.Is(err, errHandled) {
+			return
+		}
+		if err != nil {
+			w.fail(res, r, err)
+			return
+		}
+		http.Redirect(res, r, next, http.StatusSeeOther)
+	}
+}
+
+func (w *Web) render(res http.ResponseWriter, status int, name string, data *pageData) {
+	w.securityHeaders(res.Header())
+	res.Header().Set("Content-Type", "text/html; charset=utf-8")
+	res.Header().Set("Cache-Control", "no-store")
+	res.WriteHeader(status)
+	if err := w.tmpl[name].ExecuteTemplate(res, "base", data); err != nil {
+		slog.Error("template failed", "template", name, "err", err)
+	}
+}
+
+func (w *Web) fail(res http.ResponseWriter, r *http.Request, err error) {
+	status, title, msg := http.StatusInternalServerError, "Ошибка", "Запрос не удалось выполнить. Попробуйте позже."
+	if e, ok := domain.As(err); ok {
+		status = domain.HTTPStatus(err)
+		title = "Отказано"
+		msg = e.Message
+		switch status {
+		case http.StatusNotFound:
+			title = "Не найдено"
+		case http.StatusPreconditionRequired, http.StatusConflict, http.StatusPreconditionFailed:
+			msg += ". Обновите страницу и повторите."
+		}
+	} else {
+		slog.ErrorContext(r.Context(), "dashboard request failed", "err", err)
+	}
+	w.render(res, status, "error", &pageData{Title: title, Message: msg, User: nil, CSRF: "", BaseURL: w.d.Cfg.PublicBaseURL})
+}
+
+// securityHeaders is the baseline for every page the service itself renders.
+func (w *Web) securityHeaders(h http.Header) {
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+}
+
+func (w *Web) home(res http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(res, r)
+		return
+	}
+	if _, _, err := w.d.Sessions.Load(r); err != nil {
+		http.Redirect(res, r, "/login", http.StatusSeeOther)
+		return
+	}
+	http.Redirect(res, r, "/dashboard", http.StatusSeeOther)
+}
+
+func (w *Web) login(res http.ResponseWriter, r *http.Request) {
+	_, user, err := w.d.Sessions.Load(r)
+	data := &pageData{Title: "Вход", BaseURL: w.d.Cfg.PublicBaseURL, CSRF: w.d.Sessions.EnsureCSRF(res, r), DevLogin: w.d.DevLoginEmail != ""}
+	for _, p := range w.d.Providers {
+		data.Providers = append(data.Providers, p.Name())
+	}
+	if err == nil {
+		data.User = user
+	}
+	w.render(res, http.StatusOK, "login", data)
+}
+
+// devLogin signs in a fixed local account without a provider. It exists for
+// laptop evaluation only; the configuration refuses it outside a loopback URL.
+func (w *Web) devLogin(res http.ResponseWriter, r *http.Request) {
+	if w.d.DevLoginEmail == "" {
+		http.NotFound(res, r)
+		return
+	}
+	user, err := w.d.Accounts.FindUser(r.Context(), w.d.DevLoginEmail)
+	if err != nil {
+		if user, err = w.d.Accounts.CreateUser(r.Context(), w.d.DevLoginEmail, "Локальный разработчик"); err != nil {
+			w.fail(res, r, err)
+			return
+		}
+	}
+	w.welcome(r, user)
+	if err := w.d.Sessions.Start(res, r, user.ID); err != nil {
+		w.fail(res, r, err)
+		return
+	}
+	http.Redirect(res, r, "/dashboard", http.StatusSeeOther)
+}
+
+// welcome seeds the welcome document; a failure must never block a login.
+func (w *Web) welcome(r *http.Request, user *domain.User) {
+	if w.d.Onboard == nil {
+		return
+	}
+	if err := w.d.Onboard(r.Context(), user.ID); err != nil {
+		slog.WarnContext(r.Context(), "onboarding failed", "user", user.ID, "err", err)
+	}
+}
+
+func (w *Web) logout(res http.ResponseWriter, r *http.Request) {
+	if err := w.d.Sessions.CheckCSRF(r); err != nil {
+		w.fail(res, r, err)
+		return
+	}
+	w.d.Sessions.Logout(res, r)
+	http.Redirect(res, r, "/login", http.StatusSeeOther)
+}
+
+// begin starts a login flow; next is confined to site-relative paths.
+func (w *Web) begin(res http.ResponseWriter, r *http.Request, p auth.LoginProvider) {
+	next := sanitizeNext(r.URL.Query().Get("next"))
+	if err := p.Begin(res, r, next); err != nil {
+		slog.ErrorContext(r.Context(), "login failed", "provider", p.Name(), "err", err)
+		w.fail(res, r, domain.E(domain.KindUnauthorized, "не удалось начать вход через %s", p.Name()))
+	}
+}
+
+// finish completes a login flow, binds the identity to a user and starts a session.
+func (w *Web) finish(res http.ResponseWriter, r *http.Request, p auth.LoginProvider) {
+	id, next, err := p.Finish(res, r)
+	if err != nil {
+		slog.WarnContext(r.Context(), "login rejected", "provider", p.Name(), "err", err)
+		w.fail(res, r, domain.E(domain.KindUnauthorized, "вход не удался: %v", err))
+		return
+	}
+	user, err := w.d.Accounts.Provision(r.Context(), *id)
+	if err != nil {
+		w.fail(res, r, err)
+		return
+	}
+	w.welcome(r, user)
+	if err := w.d.Sessions.Start(res, r, user.ID); err != nil {
+		w.fail(res, r, err)
+		return
+	}
+	http.Redirect(res, r, next, http.StatusSeeOther)
+}
+
+// sanitizeNext allows only same-site paths, deflecting open redirects.
+func sanitizeNext(next string) string {
+	if next == "" || strings.HasPrefix(next, "/login") {
+		return "/dashboard"
+	}
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.ContainsAny(next, "\\\r\n") {
+		return "/dashboard"
+	}
+	return next
+}
+
+func when(t *time.Time) string {
+	if t == nil {
+		return "—"
+	}
+	return t.Local().Format("02.01.2006 15:04")
+}
+
+func (w *Web) list(r *http.Request, p *auth.Principal, data *pageData) (string, error) {
+	data.Title = "Мои артефакты"
+	items, err := w.d.Svc.ListArtifacts(r.Context(), p, 200, 0)
+	for i := range items {
+		items[i].UpdatedAt = localStamp(items[i].UpdatedAt)
+	}
+	data.Artifacts = items
+	return "list", err
+}
+
+func (w *Web) detail(r *http.Request, p *auth.Principal, data *pageData) (string, error) {
+	id := r.PathValue("id")
+	info, _, err := w.d.Svc.GetArtifact(r.Context(), p, id, false)
+	if err != nil {
+		return "", err
+	}
+	revisions, err := w.d.Svc.Revisions(r.Context(), p, id)
+	if err != nil {
+		return "", err
+	}
+	info.UpdatedAt = localStamp(info.UpdatedAt)
+	for i := range revisions {
+		revisions[i].CreatedAt = localStamp(revisions[i].CreatedAt)
+	}
+	data.Title, data.Artifact, data.Revisions = info.Title, info, revisions
+	return "detail", nil
+}
+
+func localStamp(rfc3339 string) string {
+	t, err := time.Parse(time.RFC3339, rfc3339)
+	if err != nil {
+		return rfc3339
+	}
+	return t.Local().Format("02.01.2006 15:04")
+}
+
+func (w *Web) connections(r *http.Request, p *auth.Principal, data *pageData) (string, error) {
+	data.Title = "Подключения"
+	conns, err := w.d.Accounts.ListConnections(r.Context(), p.UserID)
+	if err != nil {
+		return "", err
+	}
+	for _, c := range conns {
+		data.Connections = append(data.Connections, connectionView{ID: c.ID, Label: c.Label, Kind: string(c.Kind),
+			CreatedAt: when(&c.CreatedAt), ExpiresAt: when(c.ExpiresAt), LastUsedAt: when(c.LastUsedAt)})
+	}
+	return "connections", nil
+}
+
+func (w *Web) createConnection(r *http.Request, p *auth.Principal) (string, error) {
+	ttl, err := time.ParseDuration(r.PostFormValue("ttl"))
+	if err != nil {
+		return "", domain.Badf("неверный срок действия")
+	}
+	token, _, err := w.d.Accounts.CreatePAT(r.Context(), p.UserID, r.PostFormValue("label"), ttl)
+	if err != nil {
+		return "", err
+	}
+	// The token is shown once: a redirect cannot carry it, so the page renders
+	// directly instead of the usual post/redirect/get.
+	w.createdToken(r, token, r.PostFormValue("label"), time.Now().UTC().Add(ttl))
+	return "", errHandled
+}
+
+// errHandled tells the post wrapper that the handler already answered.
+var errHandled = errors.New("response already written")
+
+func (w *Web) createdToken(r *http.Request, token, label string, expires time.Time) {
+	res := r.Context().Value(writerKey{}).(http.ResponseWriter)
+	_, user, _ := w.d.Sessions.Load(r)
+	w.render(res, http.StatusOK, "created", &pageData{Title: "Токен создан", User: user, CSRF: w.d.Sessions.EnsureCSRF(res, r), BaseURL: w.d.Cfg.PublicBaseURL,
+		Token: token, Label: label, ExpiresAt: when(&expires)})
+}
+
+type writerKey struct{}
+
+func (w *Web) revokeConnection(r *http.Request, p *auth.Principal) (string, error) {
+	if err := w.d.Accounts.RevokeConnection(r.Context(), p.UserID, r.PathValue("id")); err != nil {
+		return "", err
+	}
+	return "/dashboard/connections", nil
+}
+
+func (w *Web) delete(r *http.Request, p *auth.Principal) (string, error) {
+	if _, err := w.d.Svc.Delete(r.Context(), p, r.PathValue("id"), parseInt64(r.PostFormValue("version"))); err != nil {
+		return "", err
+	}
+	return "/dashboard", nil
+}
+
+func (w *Web) restore(r *http.Request, p *auth.Principal) (string, error) {
+	if _, err := w.d.Svc.Restore(r.Context(), p, r.PathValue("id"), parseInt64(r.PostFormValue("version")), 30*24*time.Hour); err != nil {
+		return "", err
+	}
+	return r.Header.Get("Referer"), nil
+}
+
+func (w *Web) rollback(r *http.Request, p *auth.Principal) (string, error) {
+	if _, err := w.d.Svc.Rollback(r.Context(), p, r.PathValue("id"), r.PostFormValue("build_id"), parseInt64(r.PostFormValue("version"))); err != nil {
+		return "", err
+	}
+	return "/dashboard/artifacts/" + r.PathValue("id"), nil
+}
+
+func parseInt64(s string) int64 {
+	n, _ := strconv.ParseInt(s, 10, 64)
+	return n
+}

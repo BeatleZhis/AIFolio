@@ -1,0 +1,264 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/BeatleZhis/AIFolio/internal/domain"
+)
+
+var now = time.Now().UTC().Truncate(time.Microsecond)
+
+func openTest(t *testing.T) (Store, *Bodies) {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := Open(ctx, MetaConfig{Driver: "sqlite", SQLitePath: filepath.Join(dir, "meta.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate must be idempotent: %v", err)
+	}
+	blobs, err := NewDiskBlobs(filepath.Join(dir, "blobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st, &Bodies{Blobs: blobs, InlineMax: 16}
+}
+
+// tx runs fn in a transaction and fails the test on error.
+func tx(t *testing.T, st Store, fn func(ctx context.Context, q *Q) error) {
+	t.Helper()
+	if err := st.InTx(context.Background(), fn); err != nil {
+		t.Fatalf("InTx: %v", err)
+	}
+}
+
+func seedUser(q *Q, ctx context.Context, id string) error {
+	_, err := q.UpsertUser(ctx, &domain.User{ID: id, Email: id + "@example.com", CreatedAt: now})
+	return err
+}
+
+func TestUsersAndQuota(t *testing.T) {
+	st, _ := openTest(t)
+	tx(t, st, func(ctx context.Context, q *Q) error {
+		u := &domain.User{ID: domain.NewID(), Email: domain.NormalizeEmail(" A@Example.com "), Roles: []domain.Role{"editor"}, CreatedAt: now}
+		id1, err := q.UpsertUser(ctx, u)
+		if err != nil {
+			return err
+		}
+		u.ID, u.DisplayName = domain.NewID(), "Alice"
+		id2, err := q.UpsertUser(ctx, u)
+		if err != nil || id1 != id2 {
+			t.Fatalf("upsert must reuse the email: %v %q %q", err, id1, id2)
+		}
+		if ok, err := q.AddUserBytes(ctx, id1, 60, 100); err != nil || !ok {
+			t.Fatalf("first charge: %v %v", ok, err)
+		}
+		if ok, err := q.AddUserBytes(ctx, id1, 60, 100); err != nil || ok {
+			t.Fatalf("over-limit charge must be refused: %v %v", ok, err)
+		}
+		if ok, err := q.AddUserBytes(ctx, id1, -50, 100); err != nil || !ok {
+			t.Fatalf("refund: %v %v", ok, err)
+		}
+		got, err := q.UserByEmail(ctx, "a@example.com")
+		if err != nil || got.BytesUsed != 10 || got.DisplayName != "Alice" || len(got.Roles) != 1 {
+			t.Fatalf("user roundtrip: %v %+v", err, got)
+		}
+		if _, err := q.GetUser(ctx, "missing"); !domain.IsKind(err, domain.KindNotFound) {
+			t.Fatalf("missing user must be not_found: %v", err)
+		}
+		return nil
+	})
+}
+
+func TestConnectionLifecycle(t *testing.T) {
+	st, _ := openTest(t)
+	hash := "h1"
+	exp := now.Add(time.Hour)
+	tx(t, st, func(ctx context.Context, q *Q) error {
+		if err := seedUser(q, ctx, "u"); err != nil {
+			return err
+		}
+		return q.InsertConnection(ctx, &domain.Connection{ID: "c1", UserID: "u", Kind: domain.ConnectionPAT, Label: "codex", TokenHash: &hash, ExpiresAt: &exp, CreatedAt: now})
+	})
+	tx(t, st, func(ctx context.Context, q *Q) error {
+		c, err := q.ConnectionByTokenHash(ctx, hash, now)
+		if err != nil || c.ID != "c1" || !c.ActiveAt(now) {
+			t.Fatalf("active token: %v %+v", err, c)
+		}
+		if _, err := q.ConnectionByTokenHash(ctx, hash, exp); !domain.IsKind(err, domain.KindNotFound) {
+			t.Fatalf("expired token must be not_found: %v", err)
+		}
+		if err := q.RevokeConnection(ctx, "c1", now); err != nil {
+			return err
+		}
+		if _, err := q.ConnectionByTokenHash(ctx, hash, now); err == nil {
+			t.Fatal("revoked token must not resolve")
+		}
+		if list, err := q.ListConnections(ctx, "u"); err != nil || len(list) != 0 {
+			t.Fatalf("revoked connections must not be listed: %v %v", err, list)
+		}
+		return nil
+	})
+}
+
+func TestBuildLifecycle(t *testing.T) {
+	st, bodies := openTest(t)
+	ctx := context.Background()
+	var artifactID, buildID, staleID string
+	tx(t, st, func(ctx context.Context, q *Q) error {
+		if err := seedUser(q, ctx, "u"); err != nil {
+			return err
+		}
+		artifactID, buildID = domain.NewID(), domain.NewID()
+		err := q.InsertArtifact(ctx, &domain.Artifact{ID: artifactID, OwnerID: "u", ConnectionID: "c", Format: domain.FormatMarkdown,
+			Visibility: domain.VisibilityLink, Version: 1, CreatedAt: now, UpdatedAt: now, DesiredBuildID: &buildID})
+		if err != nil {
+			return err
+		}
+		return q.InsertBuild(ctx, &domain.Build{ID: buildID, ArtifactID: artifactID, Status: domain.BuildStaging, SHA256: "s", Idempotency: "i1", RequestHash: "r", CreatedAt: now})
+	})
+
+	// The source exceeds the test inline limit, so it lands in the blob store.
+	source := []byte("this source is definitely longer than sixteen bytes")
+	key := "documents/" + artifactID + "/" + buildID + "/source.qmd"
+	keyOut, inline, err := bodies.Put(ctx, key, source)
+	if err != nil || keyOut != key || inline != nil {
+		t.Fatalf("Put: %v %q %v", err, keyOut, inline)
+	}
+	if _, _, err := bodies.Put(ctx, key, source); err != nil {
+		t.Fatalf("second Put must be idempotent: %v", err)
+	}
+	if _, _, err := bodies.Put(ctx, "", []byte("tiny")); err != nil {
+		t.Fatalf("inline Put: %v", err)
+	}
+
+	tx(t, st, func(ctx context.Context, q *Q) error {
+		if err := q.AttachSource(ctx, buildID, keyOut, inline, int64(len(source))); err != nil {
+			return err
+		}
+		if err := q.AttachSource(ctx, buildID, keyOut, inline, int64(len(source))); !errors.Is(err, ErrNotApplied) {
+			t.Fatalf("AttachSource must be staging->queued only: %v", err)
+		}
+		if err := q.SetBuildState(ctx, buildID, domain.BuildQueued, domain.BuildRunning, &now, nil, ""); err != nil {
+			return err
+		}
+
+		// A superseded build stores its result but never flips the pointer.
+		staleID = domain.NewID()
+		if err := q.InsertBuild(ctx, &domain.Build{ID: staleID, ArtifactID: artifactID, Status: domain.BuildRunning, SHA256: "s", Idempotency: "i2", RequestHash: "r", CreatedAt: now, StartedAt: &now}); err != nil {
+			return err
+		}
+		if err := q.AttachResult(ctx, staleID, "", []byte("<html></html>"), 13, now); err != nil {
+			return err
+		}
+		if ok, err := q.PublishIfDesired(ctx, staleID, 13, now); err != nil || ok {
+			t.Fatalf("stale build must not publish: %v %v", ok, err)
+		}
+
+		html := []byte("<html>ok</html>")
+		if err := q.AttachResult(ctx, buildID, "", html, int64(len(html)), now); err != nil {
+			return err
+		}
+		if ok, err := q.PublishIfDesired(ctx, buildID, int64(len(html)), now); err != nil || !ok {
+			t.Fatalf("desired build must publish: %v %v", ok, err)
+		}
+		a, err := q.GetArtifact(ctx, artifactID)
+		if err != nil || a.PublishedBuildID == nil || *a.PublishedBuildID != buildID || a.FirstPublishedAt == nil || !a.CanRead("") {
+			t.Fatalf("artifact after publish: %v %+v", err, a)
+		}
+		if n, _ := q.CountBuildsByStatus(ctx, domain.BuildSucceeded); n != 2 {
+			t.Fatalf("succeeded count: %d", n)
+		}
+		listed, _ := q.ListBuildsByStatus(ctx, domain.BuildSucceeded, 10)
+		if len(listed) != 2 {
+			t.Fatalf("list by status: %+v", listed)
+		}
+		for _, lb := range listed {
+			want := int64(0)
+			if lb.ID == buildID {
+				want = int64(len(source))
+			}
+			if lb.SourceSize != want || lb.SourceInline != nil {
+				t.Fatalf("listed build %s: size %d want %d", lb.ID, lb.SourceSize, want)
+			}
+		}
+
+		// Optimistic concurrency: the caller must present the current version.
+		next := domain.NewID()
+		if err := q.ReviseArtifact(ctx, artifactID, 99, next, nil, now); !errors.Is(err, ErrNotApplied) {
+			t.Fatalf("stale version must be refused: %v", err)
+		}
+		title := "New title"
+		if err := q.ReviseArtifact(ctx, artifactID, 1, next, &title, now); err != nil {
+			t.Fatalf("revise: %v", err)
+		}
+		if a, _ = q.GetArtifact(ctx, artifactID); a.Version != 2 || a.Title != "New title" || *a.DesiredBuildID != next || *a.PublishedBuildID != buildID {
+			t.Fatalf("artifact after revise: %+v", a)
+		}
+		if err := q.SetArtifactDeleted(ctx, artifactID, 2, now); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
+		if a, _ = q.GetArtifact(ctx, artifactID); a.DeletedAt == nil || a.CanRead("") {
+			t.Fatalf("deleted artifact must not be readable: %+v", a)
+		}
+		if err := q.RestoreArtifact(ctx, artifactID, 3, now); err != nil {
+			t.Fatalf("restore: %v", err)
+		}
+
+		full, err := q.GetBuild(ctx, buildID)
+		if err != nil || string(full.HTMLInline) != "<html>ok</html>" || full.SourceKey != key || full.FinishedAt == nil {
+			t.Fatalf("full build: %v %+v", err, full)
+		}
+		body, err := bodies.Get(ctx, full.SourceKey, full.SourceInline)
+		if err != nil || string(body) != string(source) {
+			t.Fatalf("source roundtrip: %v %q", err, body)
+		}
+		if byIDem, err := q.BuildByIdempotency(ctx, "i1"); err != nil || byIDem.ID != buildID {
+			t.Fatalf("idempotency lookup: %v", err)
+		}
+		if err := q.Heartbeat(ctx, "worker", now); err != nil {
+			return err
+		}
+		if got, err := q.HeartbeatOf(ctx, "worker"); err != nil || got == nil || !got.Equal(now) {
+			t.Fatalf("heartbeat: %v %v", err, got)
+		}
+		return nil
+	})
+
+	list, err := bodies.Blobs.List(ctx, "documents/")
+	if err != nil || len(list) != 1 || list[0].Key != key || list[0].Size != int64(len(source)) {
+		t.Fatalf("list: %v %+v", err, list)
+	}
+	if err := bodies.Blobs.Delete(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bodies.Blobs.Get(ctx, key); !errors.Is(err, ErrBlobNotFound) {
+		t.Fatalf("deleted blob: %v", err)
+	}
+	if _, err := bodies.Blobs.Put(ctx, "../escape", strings.NewReader("x")); err == nil {
+		t.Fatal("traversal key must be rejected")
+	}
+	if _, err := bodies.Blobs.Put(ctx, "dir/", strings.NewReader("x")); err == nil {
+		t.Fatal("directory-like key must be rejected")
+	}
+}
+
+func TestDialectRebind(t *testing.T) {
+	if got := rebind("postgres", "UPDATE t SET a = ?, b = ? WHERE id = ?"); got != "UPDATE t SET a = $1, b = $2 WHERE id = $3" {
+		t.Fatal(got)
+	}
+	if got := rebind("sqlite", "a = ?"); got != "a = ?" {
+		t.Fatal(got)
+	}
+}

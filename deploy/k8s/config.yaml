@@ -1,0 +1,37 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aifolio-config
+data:
+  AIFOLIO_LOG_LEVEL: info
+  AIFOLIO_PUBLIC_BASE_URL: https://aifolio.example.com
+  # Hostnames that serve only the public reader; the app refuses every other
+  # route on them, on top of what the ingress strips.
+  AIFOLIO_PUBLIC_HOSTS: read.aifolio.example.com
+  AIFOLIO_META_DRIVER: postgres
+  AIFOLIO_BLOB_DRIVER: s3
+  AIFOLIO_BLOB_S3_ENDPOINT: http://minio.minio.svc:9000
+  AIFOLIO_BLOB_S3_BUCKET: aifolio
+  AIFOLIO_BLOB_S3_REGION: us-east-1
+  AIFOLIO_BLOB_S3_PATH_STYLE: "true"
+  AIFOLIO_MAX_SOURCE_BYTES: "20971520"
+  AIFOLIO_MAX_HTML_BYTES: "52428800"
+  AIFOLIO_MAX_QUEUED: "20"
+  AIFOLIO_BUILD_EXECUTOR: k8sjob
+  AIFOLIO_BUILD_MAX_RUNNING: "2"
+  AIFOLIO_BUILD_RENDER_TIMEOUT: 120s
+  AIFOLIO_BUILD_TOTAL_DEADLINE: 600s
+  AIFOLIO_BUILD_K8S_NAMESPACE: aifolio
+  AIFOLIO_BUILD_K8S_RENDERER_IMAGE: aifolio-renderer:latest
+  AIFOLIO_BUILD_K8S_TRANSFER_IMAGE: aifolio:latest
+  AIFOLIO_BUILD_K8S_SERVICE_ACCOUNT: aifolio-build
+  AIFOLIO_BUILD_TRANSFER_URL: http://aifolio-api:8080
+  # Login: a comma-separated list of oidc and/or ldap. Keycloak is OIDC; set
+  # AIFOLIO_OIDC_ROLE_CLAIM=groups and map realm roles into that claim.
+  AIFOLIO_AUTH_LOGIN_PROVIDERS: oidc
+  AIFOLIO_OIDC_ISSUER: https://idp.example.com/realms/aifolio
+  AIFOLIO_OIDC_CLIENT_ID: aifolio
+  AIFOLIO_OIDC_ROLE_CLAIM: groups
+  AIFOLIO_OIDC_ALLOW_SIGNUP: "true"
+  AIFOLIO_AUTH_ADMIN_EMAILS: admin@example.com
+  AIFOLIO_AUTH_SESSION_TTL: 720h

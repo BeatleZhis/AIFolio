@@ -1,0 +1,42 @@
+[
+  {
+    "package": "plotly.js-dist-min",
+    "version": "3.3.1",
+    "url": "https://registry.npmjs.org/plotly.js-dist-min/-/plotly.js-dist-min-3.3.1.tgz",
+    "integrity": "sha512-ZxKM9DlEoEF3wBzGRPGHt6gWTJrm5N81J9AgX9UBX/Qjc9L4lRxtPBPq+RmBJWoA71j1X5Z1ouuguLkdoo88tg==",
+    "member": "package/plotly.min.js",
+    "target": "plotly.js"
+  },
+  {
+    "package": "vega",
+    "version": "6.4.0",
+    "url": "https://registry.npmjs.org/vega/-/vega-6.4.0.tgz",
+    "integrity": "sha512-rHXCq2LpEWCLMjXBEj7hocY9G0/i5TGYRayGGSj06VTF4+l2IG2Z7oeZKCjWbUh/7hTE/mVhbaOPB72wCElh6g==",
+    "member": "package/build/vega.min.js",
+    "target": "vega.js"
+  },
+  {
+    "package": "vega-lite",
+    "version": "6.5.0",
+    "url": "https://registry.npmjs.org/vega-lite/-/vega-lite-6.5.0.tgz",
+    "integrity": "sha512-fMXF6s0MrIg0UTWnLIfeFtgSLzVhyzSKobzGrh5rhS+mL6FOYFG3m7ouJ4U23gj65EK+gl9FIIT5w7wLNaAzkA==",
+    "member": "package/build/vega-lite.min.js",
+    "target": "vega-lite.js"
+  },
+  {
+    "package": "vega-embed",
+    "version": "7.3.0",
+    "url": "https://registry.npmjs.org/vega-embed/-/vega-embed-7.3.0.tgz",
+    "integrity": "sha512-wQ8s5GaSzqoKgmRfbRolgBrjE2CP7ZKHXqH7NijxMqPjpdWxSs4Dn8tvp9g0giQvh2cK+3p56sxjWWM0wNngGw==",
+    "member": "package/build/vega-embed.min.js",
+    "target": "vega-embed.js"
+  },
+  {
+    "package": "mathjax",
+    "version": "3.2.2",
+    "url": "https://registry.npmjs.org/mathjax/-/mathjax-3.2.2.tgz",
+    "integrity": "sha512-Bt+SSVU8eBG27zChVewOicYs7Xsdt40qm4+UpHyX7k0/O9NliPc+x77k1/FEsPsjKPZGJvtRZM1vO+geW0OhGw==",
+    "member": "package/es5/tex-svg-full.js",
+    "target": "mathjax.js"
+  }
+]

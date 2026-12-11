@@ -1,0 +1,31 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: aifolio-worker
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aifolio-build-jobs
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: aifolio-worker-build-jobs
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aifolio-build-jobs
+subjects:
+  - kind: ServiceAccount
+    name: aifolio-worker
+---
+# Render Jobs run as this account and never receive a token for it.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: aifolio-build

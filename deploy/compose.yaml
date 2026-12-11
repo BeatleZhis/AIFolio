@@ -1,0 +1,115 @@
+# Local evaluation stack: Postgres + MinIO + the service. The worker renders
+# in-process with the Quarto of the renderer image, without the isolation a
+# Kubernetes cluster provides; production runs BUILD_EXECUTOR=k8sjob.
+name: aifolio
+
+x-logging: &logging
+  driver: json-file
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: aifolio
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aifolio}
+      POSTGRES_DB: aifolio
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U aifolio -d aifolio"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  minio:
+    # minio/minio is no longer published on Docker Hub; this image is the
+    # upstream build. Override with your S3-compatible server as needed.
+    image: ${MINIO_IMAGE:-bitnamilegacy/minio:2025.7.23-debian-12-r5}
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-aifolio}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-change-me}
+    volumes:
+      - minio:/data
+    ports:
+      - "9001:9001"
+    healthcheck:
+      test: ["CMD-SHELL", "mc ready local || curl -sf http://localhost:9000/minio/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  minio-init:
+    image: ${MINIO_IMAGE:-bitnamilegacy/minio:2025.7.23-debian-12-r5}
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - >-
+        mc alias set local http://minio:9000 "${S3_ACCESS_KEY:-aifolio}" "${S3_SECRET_KEY:-change-me}"
+        && mc mb --ignore-existing local/aifolio
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  migrate:
+    image: aifolio:${AIFOLIO_VERSION:-latest}
+    build:
+      context: ..
+      target: runtime
+    command: ["migrate"]
+    environment: &app-env
+      AIFOLIO_PUBLIC_BASE_URL: ${AIFOLIO_PUBLIC_BASE_URL:-http://localhost:8080}
+      AIFOLIO_META_DRIVER: postgres
+      AIFOLIO_META_POSTGRES_DSN: postgres://aifolio:${POSTGRES_PASSWORD:-aifolio}@postgres:5432/aifolio?sslmode=disable
+      AIFOLIO_BLOB_DRIVER: s3
+      AIFOLIO_BLOB_S3_ENDPOINT: http://minio:9000
+      AIFOLIO_BLOB_S3_BUCKET: aifolio
+      AIFOLIO_BLOB_S3_ACCESS_KEY: ${S3_ACCESS_KEY:-aifolio}
+      AIFOLIO_BLOB_S3_SECRET_KEY: ${S3_SECRET_KEY:-change-me}
+      AIFOLIO_BLOB_S3_PATH_STYLE: "true"
+      AIFOLIO_TRANSFER_SECRET: ${AIFOLIO_TRANSFER_SECRET:?set AIFOLIO_TRANSFER_SECRET in .env}
+      AIFOLIO_AUTH_SESSION_SECRET: ${AIFOLIO_AUTH_SESSION_SECRET:?set AIFOLIO_AUTH_SESSION_SECRET in .env}
+      AIFOLIO_AUTH_LOGIN_PROVIDERS: ${AIFOLIO_AUTH_LOGIN_PROVIDERS:-}
+      AIFOLIO_OIDC_ISSUER: ${OIDC_ISSUER:-}
+      AIFOLIO_OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      AIFOLIO_OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      AIFOLIO_LOG_LEVEL: ${AIFOLIO_LOG_LEVEL:-info}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    image: aifolio:${AIFOLIO_VERSION:-latest}
+    build:
+      context: ..
+      target: runtime
+    command: ["serve"]
+    ports:
+      - "8080:8080"
+    environment:
+      <<: *app-env
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    # The renderer image carries Quarto, so the local executor can render.
+    image: aifolio-renderer:${AIFOLIO_VERSION:-latest}
+    build:
+      context: ..
+      target: renderer
+    command: ["worker"]
+    environment:
+      <<: *app-env
+      AIFOLIO_BUILD_EXECUTOR: local
+      AIFOLIO_BUILD_QUARTO_BIN: quarto
+      AIFOLIO_BUILD_VENDOR_DIR: /opt/vendor
+    tmpfs:
+      - /tmp:size=512m
+    read_only: true
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:
+  minio:

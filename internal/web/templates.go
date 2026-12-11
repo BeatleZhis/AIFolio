@@ -1,0 +1,77 @@
+package web
+
+// Templates are kept here, next to the handlers, so the binary stays a single
+// static file. Every page shares one layout; nothing is loaded from outside.
+const style = `
+:root{color-scheme:light dark;--fg:#1b1f24;--bg:#f6f7f9;--card:#fff;--muted:#667085;--line:#e4e7ec;--accent:#2f6fed;--ok:#12805c;--warn:#b54708;--bad:#b42318}
+@media (prefers-color-scheme:dark){:root{--fg:#e6e8eb;--bg:#111418;--card:#1a1f26;--muted:#98a2b3;--line:#2a313b;--accent:#7aa2f7}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{display:flex;align-items:center;gap:1rem;padding:.8rem 1.2rem;border-bottom:1px solid var(--line);background:var(--card)}
+.brand{font-weight:700;text-decoration:none;color:var(--fg);font-size:1.1rem}.who{color:var(--muted);margin-left:auto}
+main{max-width:960px;margin:1.5rem auto;padding:0 1rem}h1{font-size:1.35rem;margin:0 0 1rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1rem 1.2rem;margin-bottom:1rem}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.5rem .4rem;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--muted);font-weight:500}a{color:var(--accent)}
+button,.btn{font:inherit;background:var(--accent);color:#fff;border:0;border-radius:6px;padding:.45rem .9rem;cursor:pointer;text-decoration:none;display:inline-block}
+button.secondary,.btn.secondary{background:transparent;color:var(--accent);border:1px solid var(--accent)}button.danger{background:var(--bad)}
+input,select{font:inherit;padding:.4rem .6rem;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);max-width:100%}
+label{display:block;margin:.6rem 0 .25rem;color:var(--muted)}.row{display:flex;gap:.8rem;align-items:end;flex-wrap:wrap}.row>*{flex:1 1 12rem}
+.badge{display:inline-block;padding:.1rem .55rem;border-radius:999px;font-size:.8rem;border:1px solid var(--line)}
+.badge.succeeded{color:var(--ok);border-color:var(--ok)}.badge.failed,.badge.cancelled{color:var(--bad);border-color:var(--bad)}
+.badge.queued,.badge.running,.badge.staging{color:var(--warn);border-color:var(--warn)}
+code{background:var(--bg);padding:.1rem .35rem;border-radius:4px;word-break:break-all}
+.token{font:1rem ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--bg);border:1px dashed var(--accent);padding:.7rem;border-radius:8px;word-break:break-all}
+.muted{color:var(--muted)}.inline{display:inline}.right{margin-left:auto}.notice{border-left:3px solid var(--warn);padding:.4rem .8rem;background:var(--card)}
+form.inline{display:inline}nav.tabs a{margin-right:1rem}
+`
+
+const layout = `{{define "base"}}<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{.Title}} · AIFolio</title><style>{{template "css" .}}</style></head>
+<body><header><a class="brand" href="/dashboard">AIFolio</a>{{if .User}}<span class="who">{{.User.Email}}</span><form class="inline" method="post" action="/logout"><input type="hidden" name="_csrf" value="{{.CSRF}}"><button class="secondary">Выйти</button></form>{{end}}</header>
+<main>{{template "content" .}}</main></body></html>{{end}}`
+
+const loginTmpl = `{{define "content"}}<h1>Вход</h1><div class="card">{{if .User}}<p>Вы вошли как {{.User.Email}}.</p><p><a class="btn" href="/dashboard">К артефактам</a></p>{{else}}
+<p>Вход доступен только сотрудникам через корпоративный аккаунт.</p>
+{{range .Providers}}<p><a class="btn" href="/login/{{.}}">Войти через {{label .}}</a></p>{{end}}
+{{if .DevLogin}}<p><a class="btn secondary" href="/login/dev">Локальный вход без пароля (только для разработки)</a></p>{{end}}
+{{if not .Providers}}<p class="muted">Способы входа не настроены. Токены для агентов создаёт администратор командой <code>aifolio token create</code>; новому аккаунту автоматически публикуется документ «Знакомство с AIFolio».</p>{{end}}{{end}}</div>{{end}}`
+
+const listTmpl = `{{define "content"}}<h1>Мои артефакты</h1>
+{{if .Flash}}<div class="card notice">{{.Flash}}</div>{{end}}
+<div class="card"><table><tr><th>Заголовок</th><th>Формат</th><th>Сборка</th><th>Обновлён</th><th></th></tr>
+{{range .Artifacts}}<tr><td><a href="/dashboard/artifacts/{{.ArtifactID}}">{{.Title}}</a></td><td>{{.Format}}</td>
+<td><span class="badge {{if .LatestBuild}}{{.LatestBuild.Status}}{{else}}{{if .Published}}succeeded{{else}}queued{{end}}{{end}}">{{if .LatestBuild}}{{.LatestBuild.Status}}{{else if .Published}}succeeded{{else}}—{{end}}</span></td>
+<td class="muted">{{.UpdatedAt}}</td><td>{{if .Published}}<a class="btn secondary" href="{{.URL}}" target="_blank" rel="noopener">Открыть</a>{{end}}</td></tr>
+{{else}}<tr><td colspan="5" class="muted">Пока пусто. Опубликуйте первый документ через MCP-инструмент <code>publish_artifact</code>.</td></tr>{{end}}</table></div>
+<p class="muted">Публикация: <code>POST {{.BaseURL}}/mcp</code> с заголовком <code>Authorization: Bearer &lt;токен&gt;</code>. Токены — на вкладке <a href="/dashboard/connections">Подключения</a>.</p>{{end}}`
+
+const detailTmpl = `{{define "content"}}<h1>{{.Artifact.Title}}</h1>
+{{if .Flash}}<div class="card notice">{{.Flash}}</div>{{end}}
+<div class="card"><p><span class="badge {{if .Artifact.Published}}succeeded{{end}}">{{if .Artifact.Published}}опубликовано{{else}}не опубликовано{{end}}</span>
+<span class="badge">{{.Artifact.Format}}</span> <span class="muted">версия {{.Artifact.Version}}</span></p>
+<p>{{if .Artifact.Published}}<a class="btn" href="{{.Artifact.URL}}" target="_blank" rel="noopener">Открыть публичную ссылку</a> <span class="muted">{{.Artifact.URL}}</span>{{else}}<span class="muted">Публичная ссылка появится после успешной сборки.</span>{{end}}</p>
+{{if .Deleted}}<p class="muted">Ссылка закрыта. Восстановление возможно в течение 30 дней.</p>
+<form method="post" action="/dashboard/artifacts/{{.Artifact.ArtifactID}}/restore"><input type="hidden" name="_csrf" value="{{.CSRF}}"><input type="hidden" name="version" value="{{.Artifact.Version}}"><button>Восстановить</button></form>
+{{else}}<form method="post" action="/dashboard/artifacts/{{.Artifact.ArtifactID}}/delete" onsubmit="return confirm('Закрыть публичную ссылку?')"><input type="hidden" name="_csrf" value="{{.CSRF}}"><input type="hidden" name="version" value="{{.Artifact.Version}}"><button class="danger">Удалить</button></form>{{end}}</div>
+<div class="card"><h2>Ревизии</h2><table><tr><th>Сборка</th><th>Статус</th><th>Создана</th><th>Причина</th><th></th></tr>
+{{range .Revisions}}<tr><td><code>{{short .BuildID}}</code></td><td><span class="badge {{.Status}}">{{.Status}}</span>{{if .Published}} <span class="muted">· публикуется</span>{{end}}</td><td class="muted">{{.CreatedAt}}</td><td class="muted">{{.Error}}</td>
+<td>{{if and (eq .Status "succeeded") (not .Published)}}<form method="post" action="/dashboard/artifacts/{{$.Artifact.ArtifactID}}/rollback"><input type="hidden" name="_csrf" value="{{$.CSRF}}"><input type="hidden" name="version" value="{{$.Artifact.Version}}"><input type="hidden" name="build_id" value="{{.BuildID}}"><button class="secondary">Откатить</button></form>{{end}}</td></tr>{{else}}<tr><td colspan="5" class="muted">Ревизий нет.</td></tr>{{end}}</table></div>
+<p><a href="/dashboard">← Назад</a></p>{{end}}`
+
+const connectionsTmpl = `{{define "content"}}<h1>Подключения</h1>
+{{if .Flash}}<div class="card notice">{{.Flash}}</div>{{end}}
+<div class="card"><h2>Новое подключение</h2><p class="muted">Токен показывается один раз. Агент передаёт его в заголовке <code>Authorization: Bearer</code>; доступа к дашборду токен не даёт.</p>
+<form method="post" action="/dashboard/connections"><div class="row"><div><label for="label">Название</label><input id="label" name="label" required maxlength="100" placeholder="claude-code"></div>
+<div><label for="ttl">Срок действия</label><select id="ttl" name="ttl"><option value="2160h">90 дней</option><option value="720h">30 дней</option><option value="4320h">180 дней</option><option value="8760h">365 дней</option></select></div>
+<div><button>Создать токен</button></div></div><input type="hidden" name="_csrf" value="{{.CSRF}}"></form></div>
+<div class="card"><table><tr><th>Название</th><th>Тип</th><th>Создан</th><th>Истекает</th><th>Последнее использование</th><th></th></tr>
+{{range .Connections}}<tr><td>{{.Label}}</td><td>{{if eq .Kind "pat"}}токен{{else if eq .Kind "system"}}системное{{else}}OAuth{{end}}</td><td class="muted">{{.CreatedAt}}</td><td class="muted">{{.ExpiresAt}}</td><td class="muted">{{.LastUsedAt}}</td>
+<td>{{if ne .Kind "system"}}<form method="post" action="/dashboard/connections/{{.ID}}/revoke"><input type="hidden" name="_csrf" value="{{$.CSRF}}"><button class="secondary">Отозвать</button></form>{{else}}<span class="muted">—</span>{{end}}</td></tr>
+{{else}}<tr><td colspan="6" class="muted">Подключений нет.</td></tr>{{end}}</table></div><p><a href="/dashboard">← Назад</a></p>{{end}}`
+
+const createdTmpl = `{{define "content"}}<h1>Токен создан</h1><div class="card"><p>Скопируйте токен сейчас — повторно он не показывается:</p>
+<p class="token">{{.Token}}</p><p class="muted">Подключение «{{.Label}}», действует до {{.ExpiresAt}}.</p>
+<p>Для MCP-клиента: URL <code>{{.BaseURL}}/mcp</code>, заголовок <code>Authorization: Bearer</code> с этим токеном.</p>
+<p><a class="btn" href="/dashboard/connections">Готово</a></p></div>{{end}}`
+
+const errorTmpl = `{{define "content"}}<h1>{{.Title}}</h1><div class="card"><p>{{.Message}}</p><p><a href="/dashboard">← Назад</a></p></div>{{end}}`

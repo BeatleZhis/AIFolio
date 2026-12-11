@@ -1,0 +1,511 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/BeatleZhis/AIFolio/internal/artifacts"
+	"github.com/BeatleZhis/AIFolio/internal/auth"
+	"github.com/BeatleZhis/AIFolio/internal/config"
+	"github.com/BeatleZhis/AIFolio/internal/domain"
+	"github.com/BeatleZhis/AIFolio/internal/worker"
+)
+
+// fakeQuarto stands in for Quarto: it fails unless the service wrote its
+// configuration and echoes the document into the page.
+const fakeQuarto = "#!/bin/sh\n[ -f _quarto.yml ] || exit 3\n" +
+	"{ printf '<!DOCTYPE html><html><head><title>t</title></head><body>'; cat index.qmd; printf '</body></html>'; } > index.html\n"
+
+type harness struct {
+	t      *testing.T
+	app    *App
+	worker *worker.Worker
+	server *httptest.Server
+	client *http.Client
+	token  string
+	user   *domain.User
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stub")
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "quarto")
+	if err := os.WriteFile(bin, []byte(fakeQuarto), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		PublicBaseURL:  "http://aifolio.test",
+		PublicHosts:    []string{"read.aifolio.test"},
+		TransferSecret: strings.Repeat("t", 32),
+		Meta:           config.MetaConfig{Driver: "sqlite", SQLitePath: filepath.Join(dir, "meta.db")},
+		Blob:           config.BlobConfig{Driver: "disk", DiskDir: filepath.Join(dir, "blobs"), InlineMax: 4096},
+		Limits: domain.Limits{MaxSourceBytes: 1 << 20, MaxHTMLBytes: 1 << 20, MaxQueued: 20, MaxArtifactsPerUser: 200,
+			MaxBytesPerUser: 64 << 20, MaxVersionsPerArtifact: 10, RetryAfter: 30 * time.Second},
+		Build: config.BuildConfig{Executor: "local", QuartoBin: bin, MaxRunning: 2, RenderTimeout: 30 * time.Second,
+			TotalDeadline: 5 * time.Minute, PollInterval: 20 * time.Millisecond, StagingTTL: time.Minute},
+		Auth: config.AuthConfig{SessionSecret: strings.Repeat("s", 32), SessionTTL: time.Hour},
+	}
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	ctx := context.Background()
+	a, err := Open(ctx, Options{Cfg: cfg, Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = a.Close() })
+	user, err := a.Accounts.CreateUser(ctx, "alice@example.com", "Alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, _, err := a.Accounts.CreatePAT(ctx, user.ID, "codex", 24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wk, err := a.Worker()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(a.Handler(func() error { return wk.Ready(ctx, time.Minute) }))
+	t.Cleanup(server.Close)
+	client := server.Client()
+	// Redirects are part of the contract under test: stop at the first answer.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &harness{t: t, app: a, worker: wk, server: server, client: client, token: token, user: user}
+}
+
+// do sends a request and returns the status, the body and the response headers.
+func (h *harness) do(method, p, token string, body any, headers map[string]string) (int, http.Header, string) {
+	h.t.Helper()
+	var rd io.Reader
+	switch b := body.(type) {
+	case nil:
+	case string:
+		rd = strings.NewReader(b)
+	case []byte:
+		rd = bytes.NewReader(b)
+	default:
+		data, err := json.Marshal(b)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		rd = bytes.NewReader(data)
+	}
+	req, err := http.NewRequest(method, h.server.URL+p, rd)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	res, err := h.client.Do(req)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	data, _ := io.ReadAll(res.Body)
+	return res.StatusCode, res.Header, string(data)
+}
+
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type toolResult struct {
+	IsError           bool            `json:"isError"`
+	Content           []rpcContent    `json:"content"`
+	StructuredContent json.RawMessage `json:"structuredContent"`
+}
+
+type rpcContent struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+// tool calls an MCP tool and decodes its result.
+func (h *harness) tool(name string, args any) (toolResult, *rpcError) {
+	h.t.Helper()
+	params := map[string]any{"name": name, "arguments": args}
+	if args == nil {
+		params["arguments"] = map[string]string{}
+	}
+	status, _, body := h.do("POST", "/mcp", h.token, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}, nil)
+	if status != http.StatusOK {
+		h.t.Fatalf("tools/call %s: status %d: %s", name, status, body)
+	}
+	var env struct {
+		Result toolResult `json:"result"`
+		Error  *rpcError  `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(body), &env); err != nil {
+		h.t.Fatalf("bad rpc body %s: %v", body, err)
+	}
+	return env.Result, env.Error
+}
+
+func (h *harness) publishArgs(key, content string) map[string]any {
+	return map[string]any{"content": content, "format": "markdown", "idempotency_key": key, "wait_seconds": 0}
+}
+
+type published struct {
+	Artifact artifacts.ArtifactInfo `json:"artifact"`
+	Build    artifacts.BuildInfo    `json:"build"`
+	Reused   bool                   `json:"reused"`
+}
+
+func (h *harness) decode(res toolResult) published {
+	h.t.Helper()
+	var out published
+	if err := json.Unmarshal(res.StructuredContent, &out); err != nil {
+		h.t.Fatalf("structured content %s: %v", res.StructuredContent, err)
+	}
+	return out
+}
+
+func (h *harness) text(res toolResult) string {
+	h.t.Helper()
+	if len(res.Content) == 0 {
+		return ""
+	}
+	return res.Content[0].Text
+}
+
+// settle ticks the worker until the build reaches a terminal state.
+func (h *harness) settle(buildID string) artifacts.BuildInfo {
+	h.t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		info, err := h.app.Svc.BuildStatus(context.Background(), buildID)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		if info.Status.Terminal() {
+			return info
+		}
+		if time.Now().After(deadline) {
+			h.t.Fatalf("build %s still %s", buildID, info.Status)
+		}
+		if err := h.worker.Tick(context.Background()); err != nil {
+			h.t.Fatal(err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestEndToEnd(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+
+	t.Run("mcp requires a token", func(t *testing.T) {
+		h.t = t
+		status, hdr, _ := h.do("POST", "/mcp", "", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, nil)
+		if status != http.StatusUnauthorized || !strings.Contains(hdr.Get("WWW-Authenticate"), "Bearer") {
+			t.Fatalf("status %d, challenge %q", status, hdr.Get("WWW-Authenticate"))
+		}
+		if status, _, _ := h.do("POST", "/mcp", "afp_bogus_bogus_bogus_bogus", "{}", nil); status != http.StatusUnauthorized {
+			t.Fatalf("a bad token must be rejected, got %d", status)
+		}
+		if status, _, _ := h.do("GET", "/api/v1/artifacts", "", nil, nil); status != http.StatusUnauthorized {
+			t.Fatalf("api without token: %d", status)
+		}
+	})
+
+	t.Run("tool catalogue", func(t *testing.T) {
+		h.t = t
+		_, _, body := h.do("POST", "/mcp", h.token, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, nil)
+		for _, name := range []string{`"name":"publish_artifact"`, `"name":"update_artifact"`, `"name":"get_artifact"`, `"name":"list_artifacts"`, `"name":"get_build"`, `"name":"whoami"`} {
+			if !strings.Contains(body, name) {
+				t.Errorf("tools/list lacks %s: %s", name, body)
+			}
+		}
+		for _, forbidden := range []string{`"name":"delete_artifact"`, `"name":"share_artifact"`} {
+			if strings.Contains(body, forbidden) {
+				t.Errorf("the MCP surface must not expose %s", forbidden)
+			}
+		}
+		res, rpcErr := h.tool("whoami", nil)
+		if rpcErr != nil || res.IsError || !strings.Contains(string(res.StructuredContent), "alice@example.com") {
+			t.Fatalf("whoami: %v %s", rpcErr, res.StructuredContent)
+		}
+		_, _, body = h.do("POST", "/mcp", h.token, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "prompts/list"}, nil)
+		if !strings.Contains(body, "upload_large_artifact") {
+			t.Fatalf("prompts/list: %s", body)
+		}
+	})
+
+	var first published
+	t.Run("publish renders asynchronously", func(t *testing.T) {
+		h.t = t
+		res, rpcErr := h.tool("publish_artifact", h.publishArgs("k1", "# First\n"))
+		if rpcErr != nil || res.IsError {
+			t.Fatalf("publish: %v %s", rpcErr, h.text(res))
+		}
+		first = h.decode(res)
+		if first.Build.Status != domain.BuildQueued || first.Artifact.Published || first.Reused {
+			t.Fatalf("fresh publish: %+v", first)
+		}
+		if !strings.HasPrefix(first.Artifact.URL, "http://aifolio.test/d/") || first.Artifact.Title != "Untitled" {
+			t.Fatalf("artifact view: %+v", first.Artifact)
+		}
+		if status, _, _ := h.do("GET", strings.TrimPrefix(first.Artifact.URL, "http://aifolio.test"), "", nil, nil); status != http.StatusNotFound {
+			t.Fatalf("an unpublished artifact must not be readable: %d", status)
+		}
+		done := h.settle(first.Build.BuildID)
+		if done.Status != domain.BuildSucceeded || !done.Published {
+			t.Fatalf("build: %+v", done)
+		}
+	})
+
+	t.Run("reader serves the page in a sandbox", func(t *testing.T) {
+		h.t = t
+		p := strings.TrimPrefix(first.Artifact.URL, "http://aifolio.test")
+		status, hdr, body := h.do("GET", p, "", nil, nil)
+		if status != http.StatusOK || !strings.Contains(body, "# First") || !strings.Contains(body, "Object.defineProperty(window, name") {
+			t.Fatalf("reader: %d %q", status, body)
+		}
+		csp := hdr.Get("Content-Security-Policy")
+		if !strings.Contains(csp, "sandbox allow-scripts") || !strings.Contains(csp, "connect-src 'none'") || hdr.Get("X-Robots-Tag") == "" {
+			t.Fatalf("reader headers: %v", hdr)
+		}
+		if hdr.Get("Content-Type") != "text/html; charset=utf-8" {
+			t.Fatalf("content type %q", hdr.Get("Content-Type"))
+		}
+		if status, _, _ := h.do("GET", p, "", nil, map[string]string{"If-None-Match": hdr.Get("ETag")}); status != http.StatusNotModified {
+			t.Fatalf("etag revalidation: %d", status)
+		}
+		if status, _, _ := h.do("GET", "/d/"+domain.NewID()+"/", "", nil, nil); status != http.StatusNotFound {
+			t.Fatalf("unknown id: %d", status)
+		}
+	})
+
+	t.Run("idempotency", func(t *testing.T) {
+		h.t = t
+		res, _ := h.tool("publish_artifact", h.publishArgs("k1", "# First\n"))
+		again := h.decode(res)
+		if res.IsError || !again.Reused || again.Build.BuildID != first.Build.BuildID {
+			t.Fatalf("replay: %s", res.StructuredContent)
+		}
+		res, _ = h.tool("publish_artifact", h.publishArgs("k1", "# Different\n"))
+		if !res.IsError || !strings.HasPrefix(h.text(res), "conflict:") {
+			t.Fatalf("key reuse with another body must conflict: %s", h.text(res))
+		}
+		res, _ = h.tool("publish_artifact", map[string]any{"content": "x", "format": "markdown", "wait_seconds": 0})
+		if !res.IsError || !strings.HasPrefix(h.text(res), "invalid:") {
+			t.Fatalf("a missing key is invalid: %s", h.text(res))
+		}
+	})
+
+	t.Run("update keeps the link and conflicts on a stale version", func(t *testing.T) {
+		h.t = t
+		res, _ := h.tool("update_artifact", map[string]any{"artifact_id": first.Artifact.ArtifactID, "content": "# v2 wrong\n", "base_version": 99, "idempotency_key": "k2", "wait_seconds": 0})
+		if !res.IsError || !strings.HasPrefix(h.text(res), "version_conflict:") || !strings.Contains(h.text(res), "1") {
+			t.Fatalf("stale version: %s", h.text(res))
+		}
+		res, rpcErr := h.tool("update_artifact", map[string]any{"artifact_id": first.Artifact.ArtifactID, "content": "# v2\n", "idempotency_key": "k2"})
+		// The SDK validates arguments against the tool's input schema first.
+		if rpcErr != nil || !res.IsError || !strings.Contains(h.text(res), "base_version") {
+			t.Fatalf("a missing base_version must be rejected by the input schema: %v %s", rpcErr, h.text(res))
+		}
+		res, rpcErr = h.tool("update_artifact", map[string]any{"artifact_id": first.Artifact.ArtifactID, "content": "# v2\n", "base_version": 1, "idempotency_key": "k2", "title": "Renamed", "wait_seconds": 0})
+		if rpcErr != nil || res.IsError {
+			t.Fatalf("update: %v %s", rpcErr, h.text(res))
+		}
+		upd := h.decode(res)
+		if upd.Artifact.Version != 2 || upd.Artifact.Title != "Renamed" || upd.Build.Status != domain.BuildQueued {
+			t.Fatalf("update view: %+v", upd)
+		}
+		// Until the new revision renders, readers still get the previous page.
+		if _, _, body := h.do("GET", strings.TrimPrefix(first.Artifact.URL, "http://aifolio.test"), "", nil, nil); !strings.Contains(body, "# First") {
+			t.Fatalf("previous page must stay live: %q", body)
+		}
+		if done := h.settle(upd.Build.BuildID); done.Status != domain.BuildSucceeded || !done.Published {
+			t.Fatalf("update build: %+v", done)
+		}
+		if _, _, body := h.do("GET", strings.TrimPrefix(first.Artifact.URL, "http://aifolio.test"), "", nil, nil); !strings.Contains(body, "# v2") {
+			t.Fatalf("new page: %q", body)
+		}
+	})
+
+	t.Run("a superseded revision is cancelled, a failed render changes nothing", func(t *testing.T) {
+		h.t = t
+		res, _ := h.tool("update_artifact", map[string]any{"artifact_id": first.Artifact.ArtifactID, "content": "# A\n", "base_version": 2, "idempotency_key": "k3", "wait_seconds": 0})
+		a := h.decode(res)
+		res, _ = h.tool("update_artifact", map[string]any{"artifact_id": first.Artifact.ArtifactID, "content": "# B\n", "base_version": 3, "idempotency_key": "k4", "wait_seconds": 0})
+		b := h.decode(res)
+		if res.IsError || a.Build.Status != domain.BuildQueued || b.Build.Status != domain.BuildQueued {
+			t.Fatalf("two queued revisions: %+v %+v", a.Build, b.Build)
+		}
+		if got := h.settle(a.Build.BuildID); got.Status != domain.BuildCancelled {
+			t.Fatalf("superseded build must be cancelled: %+v", got)
+		}
+		if got := h.settle(b.Build.BuildID); got.Status != domain.BuildSucceeded || !got.Published {
+			t.Fatalf("newest revision must publish: %+v", got)
+		}
+		// An executable cell is rejected before it can ever reach the renderer.
+		res, _ = h.tool("update_artifact", map[string]any{"artifact_id": first.Artifact.ArtifactID, "content": "```{python}\n1+1\n```", "base_version": 4, "idempotency_key": "k5"})
+		if !res.IsError || !strings.Contains(h.text(res), "executable code cells") {
+			t.Fatalf("unsafe source: %s", h.text(res))
+		}
+		if _, _, body := h.do("GET", strings.TrimPrefix(first.Artifact.URL, "http://aifolio.test"), "", nil, nil); !strings.Contains(body, "# B") {
+			t.Fatalf("rejected revision must not change the page: %q", body)
+		}
+	})
+
+	t.Run("html is published at once", func(t *testing.T) {
+		h.t = t
+		res, _ := h.tool("publish_artifact", map[string]any{"format": "html", "idempotency_key": "h1", "title": "Raw page",
+			"content": "<!DOCTYPE html><html><head><title>x</title></head><body><p>Raw</p></body></html>"})
+		if res.IsError {
+			t.Fatalf("html publish: %s", h.text(res))
+		}
+		page := h.decode(res)
+		if page.Build.Status != domain.BuildSucceeded || !page.Artifact.Published || page.Artifact.Title != "Raw page" {
+			t.Fatalf("html publish: %+v", page)
+		}
+		if status, _, body := h.do("GET", strings.TrimPrefix(page.Artifact.URL, "http://aifolio.test"), "", nil, nil); status != 200 || !strings.Contains(body, "<p>Raw</p>") {
+			t.Fatalf("raw page: %d %q", status, body)
+		}
+		res, _ = h.tool("publish_artifact", map[string]any{"format": "html", "idempotency_key": "h2", "content": "<html><head></head><body><iframe src=\"https://evil\"></iframe></body></html>"})
+		if !res.IsError || !strings.HasPrefix(h.text(res), "invalid:") {
+			t.Fatalf("framed html must be rejected: %s", h.text(res))
+		}
+	})
+
+	t.Run("listing and reading over MCP", func(t *testing.T) {
+		h.t = t
+		res, _ := h.tool("list_artifacts", nil)
+		var listing struct {
+			Artifacts []artifacts.ArtifactInfo `json:"artifacts"`
+		}
+		if err := json.Unmarshal(res.StructuredContent, &listing); err != nil || res.IsError || len(listing.Artifacts) != 2 {
+			t.Fatalf("list: %v isError=%v count=%d", err, res.IsError, len(listing.Artifacts))
+		}
+		res, _ = h.tool("get_artifact", map[string]any{"artifact_id": first.Artifact.ArtifactID, "include_content": true})
+		if res.IsError || !strings.Contains(string(res.StructuredContent), "# B") || !strings.Contains(string(res.StructuredContent), `"version":4`) {
+			t.Fatalf("get_artifact: %s", res.StructuredContent)
+		}
+		res, _ = h.tool("get_build", map[string]any{"build_id": first.Build.BuildID})
+		if res.IsError || !strings.Contains(string(res.StructuredContent), `"status":"succeeded"`) {
+			t.Fatalf("get_build: %s", res.StructuredContent)
+		}
+	})
+
+	t.Run("http api mirrors the tools", func(t *testing.T) {
+		h.t = t
+		status, _, body := h.do("POST", "/api/v1/artifacts", h.token, map[string]any{"content": "# Via HTTP\n", "format": "markdown", "idempotency_key": "http1"}, nil)
+		if status != http.StatusAccepted || !strings.Contains(body, `"status":"queued"`) {
+			t.Fatalf("http publish: %d %s", status, body)
+		}
+		var resp struct{ Build artifacts.BuildInfo }
+		if err := json.Unmarshal([]byte(body), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if status, _, body := h.do("POST", "/api/v1/artifacts", h.token, map[string]any{"content": "x", "format": "markdown"}, nil); status != http.StatusUnprocessableEntity {
+			t.Fatalf("a publish without an idempotency key must be 422: %d %s", status, body)
+		}
+		if status, _, _ := h.do("POST", "/api/v1/artifacts", h.token, map[string]any{"content": "# Via HTTP\n", "format": "markdown", "idempotency_key": "http1"}, nil); status != http.StatusOK {
+			t.Fatalf("a replay over HTTP must be 200: %d", status)
+		}
+		status, hdr, body := h.do("GET", "/api/v1/artifacts", h.token, nil, nil)
+		if status != http.StatusOK || !strings.Contains(body, resp.Build.ArtifactID) {
+			t.Fatalf("http list must include the new artifact: %d %s", status, body)
+		}
+		id := resp.Build.ArtifactID
+		status, _, body = h.do("GET", "/api/v1/artifacts/"+id, h.token, nil, nil)
+		if status != http.StatusOK || !strings.Contains(body, `"version":1`) {
+			t.Fatalf("http get: %d %s", status, body)
+		}
+		status, _, body = h.do("PUT", "/api/v1/artifacts/"+id, h.token, map[string]any{"content": "# HTTP v2\n", "idempotency_key": "http2"}, nil)
+		if status != http.StatusPreconditionRequired {
+			t.Fatalf("update without If-Match must be 428: %d %s", status, body)
+		}
+		status, _, body = h.do("PUT", "/api/v1/artifacts/"+id, h.token, map[string]any{"content": "# HTTP v2\n", "idempotency_key": "http2"}, map[string]string{"Idempotency-Key": "http2", "If-Match": `"7"`})
+		if status != http.StatusPreconditionFailed {
+			t.Fatalf("stale If-Match must be 412: %d %s", status, body)
+		}
+		status, _, body = h.do("PUT", "/api/v1/artifacts/"+id, h.token, map[string]any{"content": "# HTTP v2\n", "idempotency_key": "http2"}, map[string]string{"If-Match": `"1"`})
+		if status != http.StatusAccepted || !strings.Contains(body, `"version":2`) {
+			t.Fatalf("update with If-Match: %d %s", status, body)
+		}
+		status, _, body = h.do("GET", "/api/v1/builds/"+resp.Build.BuildID, h.token, nil, nil)
+		if status != http.StatusOK || !strings.Contains(body, "queued") {
+			t.Fatalf("http build: %d %s", status, body)
+		}
+		_ = hdr
+	})
+
+	t.Run("transfer endpoints want a build capability", func(t *testing.T) {
+		h.t = t
+		p := "/internal/builds/" + first.Build.BuildID + "/source"
+		for _, token := range []string{"", h.token, strings.Repeat("0", 64)} {
+			if status, _, _ := h.do("GET", p, token, nil, nil); status != http.StatusUnauthorized {
+				t.Fatalf("capability %q: %d", token, status)
+			}
+		}
+		capability := h.app.Svc.Capability(first.Build.BuildID)
+		if status, _, _ := h.do("GET", p, capability, nil, nil); status != http.StatusGone {
+			t.Fatalf("a finished build's capability must be expired: %d", status)
+		}
+	})
+
+	t.Run("dashboard, login and public host guard", func(t *testing.T) {
+		h.t = t
+		status, hdr, _ := h.do("GET", "/dashboard", "", nil, nil)
+		if status != http.StatusSeeOther || hdr.Get("Location") != "/login" {
+			t.Fatalf("dashboard without a session: %d %q", status, hdr.Get("Location"))
+		}
+		if status, _, body := h.do("GET", "/login", "", nil, nil); status != http.StatusOK || !strings.Contains(body, "Вход") {
+			t.Fatalf("login page: %d %s", status, body)
+		}
+		if status, _, _ := h.do("POST", "/dashboard/connections", "", map[string]string{"label": "x"}, nil); status != http.StatusSeeOther {
+			t.Fatalf("csrf-protected post without a session: %d", status)
+		}
+		// The same account sees its artifacts through every credential it holds.
+		p := &auth.Principal{UserID: h.user.ID}
+		if _, err := h.app.Svc.ListArtifacts(ctx, p, 10, 0); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("GET", "http://read.aifolio.test/dashboard", nil)
+		rec := httptest.NewRecorder()
+		h.server.Config.Handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("the public host must not serve the dashboard: %d", rec.Code)
+		}
+		req = httptest.NewRequest("GET", "http://read.aifolio.test/d/"+domain.NewID()+"/", nil)
+		rec = httptest.NewRecorder()
+		h.server.Config.Handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound || rec.Header().Get("Content-Security-Policy") == "" {
+			t.Fatalf("the public host must serve the reader: %d", rec.Code)
+		}
+		for _, p := range []string{"/healthz", "/readyz"} {
+			if status, _, _ := h.do("GET", p, "", nil, nil); status != http.StatusOK {
+				t.Fatalf("%s: %d", p, status)
+			}
+		}
+		if status, _, _ := h.do("GET", "/.well-known/oauth-protected-resource/mcp", "", nil, nil); status != http.StatusOK {
+			t.Fatalf("resource metadata: %d", status)
+		}
+	})
+}

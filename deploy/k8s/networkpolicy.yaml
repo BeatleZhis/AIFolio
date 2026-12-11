@@ -1,0 +1,79 @@
+# Scoped to the service's own pods with per-pod policies, so the database
+# operator keeps working without listing here.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aifolio-api
+spec:
+  podSelector:
+    matchLabels: { app: aifolio-api }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: ingress-nginx }
+      ports:
+        - { protocol: TCP, port: 8080 }
+    # Render Jobs fetch sources and upload results.
+    - from:
+        - podSelector:
+            matchLabels: { app: aifolio-build }
+      ports:
+        - { protocol: TCP, port: 8080 }
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: { cnpg.io/cluster: aifolio-pg }
+      ports:
+        - { protocol: TCP, port: 5432 }
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: minio }
+      ports:
+        - { protocol: TCP, port: 9000 }
+    # DNS for the database, object storage and the IdP.
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }
+    # OIDC discovery, JWKS and token exchange.
+    - ports:
+        - { protocol: TCP, port: 443 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aifolio-worker
+spec:
+  podSelector:
+    matchLabels: { app: aifolio-worker }
+  policyTypes: [Egress]
+  egress:
+    - ports:
+        - { protocol: TCP, port: 443 }   # Kubernetes API and the database
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: aifolio-build
+spec:
+  podSelector:
+    matchLabels: { app: aifolio-build }
+  policyTypes: [Egress]
+  egress:
+    # The transfer containers talk to the API only; the render container
+    # shares their network namespace and is kept offline by its seccomp
+    # filter instead, since a policy cannot tell the containers apart.
+    - to:
+        - podSelector:
+            matchLabels: { app: aifolio-api }
+      ports:
+        - { protocol: TCP, port: 8080 }
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+      ports:
+        - { protocol: UDP, port: 53 }
+        - { protocol: TCP, port: 53 }

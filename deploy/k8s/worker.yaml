@@ -1,0 +1,56 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: aifolio-worker
+  labels: { app: aifolio-worker }
+spec:
+  # The queue hands each build to exactly one worker through compare-and-set,
+  # so a second replica only adds render throughput.
+  replicas: 1
+  selector:
+    matchLabels: { app: aifolio-worker }
+  template:
+    metadata:
+      labels: { app: aifolio-worker }
+    spec:
+      serviceAccountName: aifolio-worker
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: migrate
+          image: aifolio:latest
+          command: ["migrate"]
+          envFrom:
+            - configMapRef:
+                name: aifolio-config
+            - secretRef:
+                name: aifolio-env
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      containers:
+        - name: worker
+          image: aifolio-renderer:latest
+          command: ["worker"]
+          envFrom:
+            - configMapRef:
+                name: aifolio-config
+            - secretRef:
+                name: aifolio-env
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            requests: { cpu: 20m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi }
