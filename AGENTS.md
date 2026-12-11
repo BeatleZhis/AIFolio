@@ -75,3 +75,17 @@ kubectl kustomize deploy/k8s                             # проверка ма
 - Страница весит 9–12 МБ: в неё встраиваются Plotly, Vega и MathJax из `deploy/renderer/vendor.lock.json`. Контрольные суммы Quarto берите из `checksums.txt` релиза, не переписывайте вручную.
 - `render.Run` сам находит `/opt/vendor` в образе; вне образа задайте `AIFOLIO_BUILD_VENDOR_DIR`.
 - Манифесты k8s проверены только сборкой kustomize, кластером — нет.
+
+## Agent skills
+
+### Issue tracker
+
+Задачи и спецификации живут в GitHub Issues репозитория `BeatleZhis/AIFolio`; все операции — через `gh`. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Пять канонических ролей триажа, метки называются так же: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: `GLOSSARY.md` и `docs/adr/` в корне репозитория. See `docs/agents/domain.md`.
