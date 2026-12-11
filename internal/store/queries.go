@@ -476,6 +476,34 @@ func (q *Q) ListBuildsByArtifact(ctx context.Context, artifactID string, limit i
 	return out, rows.Err()
 }
 
+// ListSucceededBuilds returns the artifact's successful revisions that still
+// have content, newest first.
+func (q *Q) ListSucceededBuilds(ctx context.Context, artifactID string, limit int) ([]domain.Build, error) {
+	rows, err := q.query(ctx, "SELECT "+buildCols+" FROM builds WHERE artifact_id = ? AND status = ? AND source_size > 0 "+
+		"ORDER BY created_at DESC, id LIMIT ?", artifactID, domain.BuildSucceeded, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.Build
+	for rows.Next() {
+		b, err := scanBuild(rows, false)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *b)
+	}
+	return out, rows.Err()
+}
+
+// ClearBuildBodies frees a revision's content and keeps the row as a
+// tombstone: it stays in history but can no longer be served or restored.
+func (q *Q) ClearBuildBodies(ctx context.Context, id string) error {
+	return q.apply(ctx, "UPDATE builds SET status = ?, source_key = NULL, source_inline = NULL, source_size = 0, "+
+		"html_key = NULL, html_inline = NULL, html_size = 0, error = '' WHERE id = ? AND status = ?",
+		domain.BuildPruned, id, domain.BuildSucceeded)
+}
+
 func (q *Q) CountBuildsByStatus(ctx context.Context, status domain.BuildStatus) (int64, error) {
 	var n int64
 	err := q.row(ctx, "SELECT COUNT(*) FROM builds WHERE status = ?", status).Scan(&n)

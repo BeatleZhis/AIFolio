@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -190,6 +191,7 @@ func (s *Service) Publish(ctx context.Context, in PublishInput) (*Published, err
 	now := s.now()
 	out := &Published{}
 	external := false
+	var pruned []domain.Build
 
 	err = s.d.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
 		prev, err := q.BuildByIdempotency(ctx, idem)
@@ -243,6 +245,13 @@ func (s *Service) Publish(ctx context.Context, in PublishInput) (*Published, err
 				}
 				return err
 			}
+			// A revision's source counts against the quota exactly like the
+			// first publication's; the rendered page is charged when it lands.
+			if ok, err := q.AddUserBytes(ctx, p.UserID, int64(len(normalized)), s.d.Limits.MaxBytesPerUser); err != nil {
+				return err
+			} else if !ok {
+				return quota("storage limit exceeded")
+			}
 			a.Version++
 			a.DesiredBuildID = &b.ID
 			a.UpdatedAt = now
@@ -286,8 +295,14 @@ func (s *Service) Publish(ctx context.Context, in PublishInput) (*Published, err
 			if _, err := q.PublishIfDesired(ctx, b.ID, b.HTMLSize, now); err != nil {
 				return err
 			}
-			if fresh, err := q.GetArtifact(ctx, a.ID); err == nil {
-				a = fresh
+			fresh, err := q.GetArtifact(ctx, a.ID)
+			if err != nil {
+				return err
+			}
+			a = fresh
+			// The limit is enforced at the moment a revision lands.
+			if pruned, err = s.pruneRevisions(ctx, q, a); err != nil {
+				return err
 			}
 		case len(normalized) <= s.d.Bodies.InlineMax:
 			b.SourceInline, b.SourceSize = normalized, int64(len(normalized))
@@ -309,6 +324,7 @@ func (s *Service) Publish(ctx context.Context, in PublishInput) (*Published, err
 	if err != nil {
 		return nil, err
 	}
+	s.dropBodies(ctx, pruned)
 	if !external {
 		return out, nil
 	}
@@ -377,13 +393,85 @@ func clip(s string, n int) string {
 	return cut
 }
 
+// ---- retention ----
+
+// storedBytes is a build's share of its owner's quota: source plus result.
+// An html artifact stores one body that serves as both and was charged once.
+func storedBytes(b *domain.Build) int64 {
+	if b.SourceSize == 0 {
+		return b.HTMLSize
+	}
+	if b.HTMLSize == 0 {
+		return b.SourceSize
+	}
+	if b.SourceKey != "" && b.SourceKey == b.HTMLKey {
+		return b.SourceSize
+	}
+	if b.SourceKey == "" && b.HTMLKey == "" && bytes.Equal(b.SourceInline, b.HTMLInline) {
+		return b.SourceSize
+	}
+	return b.SourceSize + b.HTMLSize
+}
+
+// pruneRevisions enforces the per-artifact revision limit once a revision has
+// been attached: the newest N keep their content, the published one always
+// does, and older ones become tombstones. It returns the cleared builds so
+// their blobs can be deleted once the transaction has committed.
+func (s *Service) pruneRevisions(ctx context.Context, q *store.Q, a *domain.Artifact) ([]domain.Build, error) {
+	limit := s.d.Limits.MaxVersionsPerArtifact
+	if limit <= 0 {
+		return nil, nil
+	}
+	// A margin lets a lowered limit converge in one pass instead of one
+	// revision per new build.
+	rows, err := q.ListSucceededBuilds(ctx, a.ID, limit+64)
+	if err != nil {
+		return nil, err
+	}
+	var cleared []domain.Build
+	for i := limit; i < len(rows); i++ {
+		if a.PublishedBuildID != nil && *a.PublishedBuildID == rows[i].ID {
+			continue
+		}
+		full, err := q.GetBuild(ctx, rows[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		if err := q.ClearBuildBodies(ctx, full.ID); err != nil {
+			return nil, err
+		}
+		if _, err := q.AddUserBytes(ctx, a.OwnerID, -storedBytes(full), 0); err != nil {
+			return nil, err
+		}
+		full.Status = domain.BuildPruned
+		cleared = append(cleared, *full)
+	}
+	return cleared, nil
+}
+
+// dropBodies deletes the external bodies of cleared builds. A failure leaves
+// an orphan for the storage janitor; it never blocks the publish that
+// triggered the pruning.
+func (s *Service) dropBodies(ctx context.Context, cleared []domain.Build) {
+	for i := range cleared {
+		for _, key := range []string{cleared[i].SourceKey, cleared[i].HTMLKey} {
+			if key == "" {
+				continue
+			}
+			if err := s.d.Bodies.Delete(ctx, key); err != nil {
+				slog.WarnContext(ctx, "could not delete a pruned body", "key", key, "err", err)
+			}
+		}
+	}
+}
+
 // ---- views ----
 
 // BuildInfo is the wire form of a build.
 type BuildInfo struct {
 	BuildID    string             `json:"build_id" jsonschema:"Build identifier; poll it with get_build."`
 	ArtifactID string             `json:"artifact_id"`
-	Status     domain.BuildStatus `json:"status" jsonschema:"queued | running | succeeded | failed | cancelled"`
+	Status     domain.BuildStatus `json:"status" jsonschema:"queued | running | succeeded | failed | cancelled | pruned (an old revision whose content the revision limit removed)"`
 	Published  bool               `json:"published" jsonschema:"True when this build is what the public link serves."`
 	Error      string             `json:"error,omitempty" jsonschema:"Failure reason; shown only for failed builds."`
 	CreatedAt  string             `json:"created_at"`
@@ -643,7 +731,13 @@ func (s *Service) Restore(ctx context.Context, p *auth.Principal, artifactID str
 func (s *Service) Rollback(ctx context.Context, p *auth.Principal, artifactID, buildID string, baseVersion int64) (ArtifactInfo, error) {
 	return s.mutate(ctx, p, artifactID, baseVersion, func(ctx context.Context, q *store.Q, a *domain.Artifact) (*domain.Artifact, error) {
 		b, err := q.GetBuildMeta(ctx, buildID)
-		if err != nil || b.ArtifactID != a.ID || b.Status != domain.BuildSucceeded || b.HTMLSize == 0 {
+		if err != nil {
+			return nil, domain.Badf("revision is not available for rollback")
+		}
+		if b.Status == domain.BuildPruned {
+			return nil, domain.Badf("revision was removed by retention: only the %d most recent revisions keep their content", s.d.Limits.MaxVersionsPerArtifact)
+		}
+		if b.ArtifactID != a.ID || b.Status != domain.BuildSucceeded || b.HTMLSize == 0 {
 			return nil, domain.Badf("revision is not available for rollback")
 		}
 		now := s.now()
@@ -746,6 +840,7 @@ func (s *Service) PutResult(ctx context.Context, buildID, capability string, pag
 	}
 	discard := func() { _ = s.d.Bodies.Delete(ctx, key) }
 	var info BuildInfo
+	var cleared []domain.Build
 	now := s.now()
 	err = s.d.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
 		meta, err := s.checkCapability(ctx, q, buildID, capability)
@@ -779,12 +874,16 @@ func (s *Service) PutResult(ctx context.Context, buildID, capability string, pag
 		if a, err = q.GetArtifact(ctx, a.ID); err != nil {
 			return err
 		}
+		if cleared, err = s.pruneRevisions(ctx, q, a); err != nil {
+			return err
+		}
 		info = buildView(&b, a)
 		return nil
 	})
 	if err != nil {
 		return BuildInfo{}, err
 	}
+	s.dropBodies(ctx, cleared)
 	return info, nil
 }
 

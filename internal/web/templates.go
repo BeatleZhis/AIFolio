@@ -19,6 +19,7 @@ label{display:block;margin:.6rem 0 .25rem;color:var(--muted)}.row{display:flex;g
 .badge{display:inline-block;padding:.1rem .55rem;border-radius:999px;font-size:.8rem;border:1px solid var(--line)}
 .badge.succeeded{color:var(--ok);border-color:var(--ok)}.badge.failed,.badge.cancelled{color:var(--bad);border-color:var(--bad)}
 .badge.queued,.badge.running,.badge.staging{color:var(--warn);border-color:var(--warn)}
+.badge.pruned{color:var(--muted)}
 code{background:var(--bg);padding:.1rem .35rem;border-radius:4px;word-break:break-all}
 .token{font:1rem ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--bg);border:1px dashed var(--accent);padding:.7rem;border-radius:8px;word-break:break-all}
 .muted{color:var(--muted)}.inline{display:inline}.right{margin-left:auto}.notice{border-left:3px solid var(--warn);padding:.4rem .8rem;background:var(--card)}

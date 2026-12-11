@@ -47,11 +47,14 @@ const (
 	BuildSucceeded BuildStatus = "succeeded"
 	BuildFailed    BuildStatus = "failed"
 	BuildCancelled BuildStatus = "cancelled"
+	// BuildPruned marks an old successful revision whose content the revision
+	// limit removed; the row remains as a tombstone.
+	BuildPruned BuildStatus = "pruned"
 )
 
 // Terminal reports whether no further state change is expected.
 func (s BuildStatus) Terminal() bool {
-	return s == BuildSucceeded || s == BuildFailed || s == BuildCancelled
+	return s == BuildSucceeded || s == BuildFailed || s == BuildCancelled || s == BuildPruned
 }
 
 // Error is the single error type crossing package boundaries. Kind maps

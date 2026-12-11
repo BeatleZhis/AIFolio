@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -261,4 +262,52 @@ func TestDialectRebind(t *testing.T) {
 	if got := rebind("sqlite", "a = ?"); got != "a = ?" {
 		t.Fatal(got)
 	}
+}
+
+func TestClearBuildBodies(t *testing.T) {
+	st, _ := openTest(t)
+	ctx := context.Background()
+	var artifactID string
+	tx(t, st, func(ctx context.Context, q *Q) error {
+		if err := seedUser(q, ctx, "u"); err != nil {
+			return err
+		}
+		artifactID = domain.NewID()
+		return q.InsertArtifact(ctx, &domain.Artifact{ID: artifactID, OwnerID: "u", ConnectionID: "c", Format: domain.FormatHTML, Visibility: domain.VisibilityLink, Version: 1, CreatedAt: now, UpdatedAt: now})
+	})
+	mk := func(i int, status domain.BuildStatus) {
+		tx(t, st, func(ctx context.Context, q *Q) error {
+			return q.InsertBuild(ctx, &domain.Build{ID: "b" + strconv.Itoa(i), ArtifactID: artifactID, Status: status, SHA256: "s", Idempotency: "i" + strconv.Itoa(i),
+				RequestHash: "r", CreatedAt: now.Add(time.Duration(i) * time.Second), SourceInline: []byte("source"), SourceSize: 6, HTMLInline: []byte("html"), HTMLSize: 4})
+		})
+	}
+	mk(1, domain.BuildSucceeded)
+	mk(2, domain.BuildFailed)
+	mk(3, domain.BuildSucceeded)
+	tx(t, st, func(ctx context.Context, q *Q) error {
+		// Only successful revisions count, newest first.
+		rows, err := q.ListSucceededBuilds(ctx, artifactID, 10)
+		if err != nil || len(rows) != 2 || rows[0].ID != "b3" {
+			t.Fatalf("succeeded builds: %v %+v", err, rows)
+		}
+		if err := q.ClearBuildBodies(ctx, "b1"); err != nil {
+			return err
+		}
+		// A tombstone cannot be cleared twice, and a failed build is not a revision.
+		if err := q.ClearBuildBodies(ctx, "b1"); !errors.Is(err, ErrNotApplied) {
+			t.Fatalf("second clear must not apply: %v", err)
+		}
+		if err := q.ClearBuildBodies(ctx, "b2"); !errors.Is(err, ErrNotApplied) {
+			t.Fatalf("failed builds are not pruned here: %v", err)
+		}
+		b, err := q.GetBuild(ctx, "b1")
+		if err != nil || b.Status != domain.BuildPruned || b.SourceSize != 0 || b.HTMLSize != 0 || b.SourceInline != nil || b.HTMLInline != nil {
+			t.Fatalf("tombstone: %v %+v", err, b)
+		}
+		if rows, err = q.ListSucceededBuilds(ctx, artifactID, 10); err != nil || len(rows) != 1 {
+			t.Fatalf("pruned revisions must leave the list: %v %+v", err, rows)
+		}
+		return nil
+	})
+	_ = ctx
 }

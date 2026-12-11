@@ -37,7 +37,14 @@ type harness struct {
 	user   *domain.User
 }
 
+// newHarness builds the default end-to-end harness.
 func newHarness(t *testing.T) *harness {
+	t.Helper()
+	return newHarnessWith(t, nil)
+}
+
+// newHarnessWith lets a test adjust the configuration before the app opens.
+func newHarnessWith(t *testing.T, mutate func(*config.Config)) *harness {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("shell stub")
@@ -58,6 +65,9 @@ func newHarness(t *testing.T) *harness {
 		Build: config.BuildConfig{Executor: "local", QuartoBin: bin, MaxRunning: 2, RenderTimeout: 30 * time.Second,
 			TotalDeadline: 5 * time.Minute, PollInterval: 20 * time.Millisecond, StagingTTL: time.Minute},
 		Auth: config.AuthConfig{SessionSecret: strings.Repeat("s", 32), SessionTTL: time.Hour},
+	}
+	if mutate != nil {
+		mutate(cfg)
 	}
 	old := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
