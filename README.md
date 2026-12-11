@@ -147,7 +147,8 @@ AIFOLIO_IT=1 go test ./internal/store/...        # интеграция с Postg
 AIFOLIO_LDAP_IT=1 go test ./internal/auth/ldap/  # интеграция с OpenLDAP (Docker)
 ```
 
-## Статус
+## Статус и планы
 
-Готово: публикация через MCP и HTTP, конвейер с local/k8s-job executor'ами, reader, дашборд с токенами и ревизиями, три пресета хранения, PAT + OIDC/Keycloak + LDAP, миграции, образы и манифесты.
-Следующие шаги: retention/cleanup старых ревизий и сборок со сборкой мусора в blob-сторе, комментарии и шеринг, аудит-лог, кастомные метрики, React-формат.
+Готово: публикация через MCP и HTTP, конвейер с local/k8s-job executor'ами, reader, дашборд с токенами и ревизиями, три пресета хранения, PAT + OIDC/Keycloak + LDAP, приветственный документ, миграции, образы и манифесты.
+
+Что не проверено и что дальше — в [ROADMAP.md](ROADMAP.md). Инструкции для агентов, работающих с кодом, — в [AGENTS.md](AGENTS.md).

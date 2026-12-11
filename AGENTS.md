@@ -1,0 +1,77 @@
+# AGENTS.md
+
+Инструкции для агентов, которые работают с этим репозиторем. Для человека — [README.md](README.md); планы — [ROADMAP.md](ROADMAP.md).
+
+## Что это
+
+AIFolio — Go-сервис, где агенты публикуют документы через **MCP**, а люди открывают их по постоянной ссылке и управляют в дашборде. Один бинарник (`cmd/aifolio`), подключаемые хранилища (SQLite+диск, Postgres, S3) и вход (личные токены, OIDC/Keycloak, LDAP). Модуль `github.com/BeatleZhis/AIFolio`, Go 1.27, без ORM и без веб-фреймворков: `net/http`, `database/sql`, официальный `modelcontextprotocol/go-sdk`.
+
+## Команды
+
+```bash
+go build ./... && go vet ./... && go test ./...     # обязательный минимум
+gofmt -l .                                         # должно быть пусто
+
+# интеграция с реальными Postgres/MinIO и OpenLDAP (нужен Docker), иначе skip
+AIFOLIO_IT=1 go test ./internal/store/blobs3/... ./internal/store/blobpg/...
+AIFOLIO_LDAP_IT=1 go test -run TestLoginAgainstOpenLDAP ./internal/auth/ldap/...
+
+# локальный запуск (SQLite + диск; для рендера нужен quarto)
+AIFOLIO_PUBLIC_BASE_URL=http://localhost:8080 AIFOLIO_TRANSFER_SECRET="$(openssl rand -hex 32)" \
+AIFOLIO_AUTH_SESSION_SECRET="$(openssl rand -hex 32)" go run ./cmd/aifolio serve --worker
+
+docker build --target runtime  -t aifolio:dev .          # API, worker, CLI (distroless)
+docker build --target renderer -t aifolio-renderer:dev . # то же + Quarto, vendor-ассеты, seccomp-обёртка
+kubectl kustomize deploy/k8s                             # проверка манифестов без кластера
+```
+
+Если в песочнице нет записи в кэш Go, направьте `GOMODCACHE`/`GOCACHE`/`GOPATH` в доступный каталог — поведение команды не меняется.
+
+## Карта кода
+
+| Пакет | Ответственность |
+|---|---|
+| `cmd/aifolio` | CLI: `serve`, `worker`, `migrate`, `render` и `transfer` (внутри Job), `user`, `token` |
+| `internal/app` | Сборка всего: хранилища, авторизация, HTTP, worker; `Onboard` публикует приветственный документ |
+| `internal/domain` | Сущности и словарь ошибок (`domain.Error` → HTTP-статус и префикс ошибки MCP) |
+| `internal/config` | Всё окружение `AIFOLIO_*` и валидация по роли (`serve`, `worker`) |
+| `internal/store` | `MetaStore` (SQL, работает на SQLite и Postgres), `BlobStore`, диск-блобы, миграции |
+| `internal/store/blobs3`, `blobpg` | Блобы в S3-совместимом хранилище и в таблице Postgres |
+| `internal/artifacts` | Сценарии: публикация, обновление, откат, чтение, transfer-эндпоинты, view-типы |
+| `internal/render` | Нормализация пакета, самодостаточность HTML, запуск Quarto (порт референса) |
+| `internal/build` | Контракты исполнителя и transfer; `local` (подпроцесс), `httptransfer` (клиент Job) |
+| `internal/build/k8sjob` | Job-манифест и исполнитель через client-go |
+| `internal/worker` | Очередь: claim по CAS, таймауты, отмена superseded-сборок, heartbeat |
+| `internal/mcpserver` | Инструменты и промпты MCP, маппинг ошибок |
+| `internal/api` | HTTP: JSON API, `/mcp`, `/.well-known`, transfer-эндпоинты, health |
+| `internal/web` | Публичный reader и дашборд (шаблоны — в `templates.go`) |
+| `internal/auth`, `auth/oidc`, `auth/ldap` | Principal, токены, сессии, OIDC-верификатор и вход, LDAP-вход |
+| `internal/accounts` | Пользователи, внешние identity, подключения (PAT/OAuth/системное) |
+| `internal/onboarding` | Встроенный документ «Знакомство с AIFolio» |
+| `tools/vendor` | Скачивание закреплённых JS-ассетов при сборке образа |
+
+Поток: `api` (аутентификация) → `mcpserver` или JSON → `artifacts.Service` → `store`; `worker` забирает сборку → исполнитель → `render` → transfer-эндпоинты → переключение `published_build`.
+
+## Правила изменений
+
+**Ошибки и контракты.** Пользовательские ошибки — только `*domain.Error` (`domain.E`, `domain.Badf`, `domain.NotFound`). Они заданы один раз и превращаются в HTTP-статус и в префикс ошибки инструмента. Иные ошибки клиенту не показываются. Имена JSON-полей в `internal/artifacts` и `internal/mcpserver` — публичный контракт агентов: переименование ломает клиентов.
+
+**Хранилище.** Один набор SQL для двух движков: плейсхолдеры `?` (переbind в `$n` для Postgres), без `FOR UPDATE`, условные обновления — только через `q.apply` (сравнение-и-обмен, ровно одна строка), upsert через `ON CONFLICT`. Новая миграция — новый элемент `migrations` в `internal/store/sqlstore.go`; тип бинарных данных пишите как `{{BLOB}}`. Всё, что влияет на корректность, живёт в БД, а не в памяти процесса: сервис запускается в несколько реплик.
+
+**MCP.** Ошибки возвращаются результатом инструмента с `IsError`, а не ошибкой протокола; для этого используйте `fail[T](err)` с явным типом. Описание инструмента — инструкция для модели: держите его точным. Деструктивных инструментов (удаление, отзыв доступа) на поверхности MCP быть не должно — только дашборд. SDK проверяет аргументы по схеме до вызова обработчика и присылает отказ тоже как `IsError`.
+
+**Документы — недоверенный ввод.** Всё, что попадает в `render.Normalize` и `render.Standalone`, проверяется намеренно: запрет исполняемых ячеек, внешних ресурсов, `iframe` и форм. Новый формат или новая возможность рендера не должны ослаблять эти проверки и CSP reader'а (`internal/web/reader.go`). Контейнер рендера не получает ни токенов, ни ServiceAccount token — только capability одной сборки.
+
+**Секреты.** Токены хранятся хэшами, значения печатаются один раз. Ничего секретного — в логи, ошибки и тестовые фикстуры. Dev-вход (`AIFOLIO_DEV_LOGIN_EMAIL`) разрешён только на loopback — эту проверку не убирайте.
+
+**Веб.** `http.ServeMux` принимает один метод на шаблон: `GET` и `HEAD` регистрируются отдельно. Каждый POST дашборда идёт через сессионную проверку и CSRF. Страницы, которые рендерит сам сервис, получают заголовки из `securityHeaders`.
+
+**Тесты.** Сквозной сценарий — `internal/app/app_test.go` (`newHarness`: SQLite во временном каталоге, диск-блобы, поддельный `quarto`, `h.settle` прокручивает worker). Меняете сценарий публикации — добавьте случай туда; меняете SQL — в `internal/store/store_test.go`; меняете проверки рендера — в `internal/render`.
+
+## Известные тонкости
+
+- Даты в YAML front matter читаются как временные типы; `documentText` канонизирует их в `YYYY-MM-DD`. Новые допустимые ключи метаданных добавляйте в `metadataKeys`.
+- `wait_seconds`: отсутствует — ждать по умолчанию, `0` — не ждать.
+- Страница весит 9–12 МБ: в неё встраиваются Plotly, Vega и MathJax из `deploy/renderer/vendor.lock.json`. Контрольные суммы Quarto берите из `checksums.txt` релиза, не переписывайте вручную.
+- `render.Run` сам находит `/opt/vendor` в образе; вне образа задайте `AIFOLIO_BUILD_VENDOR_DIR`.
+- Манифесты k8s проверены только сборкой kustomize, кластером — нет.
