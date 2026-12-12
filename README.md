@@ -113,6 +113,26 @@ go run ./cmd/aifolio serve --worker
 - `BUILD_EXECUTOR=local` — воркер рендерит сам (разработка, compose). Изоляции от рендера нет.
 - `BUILD_EXECUTOR=k8sjob` — воркер создаёт Job: init `fetch` → `render` (образ с Quarto под seccomp-фильтром без сети) → sidecar `upload`. Контейнеры общаются с внутренним API по HMAC-capability одной сборки (`/internal/builds/{id}/…`, 410 после дедлайна); рендер не получает ни токенов, ни ServiceAccount token.
 
+## Образы и релизы
+
+Оба образа собирает GitHub Actions (§.github/workflows/images.yml§) и публикует в GitHub Packages:
+
+| Событие | Образы | Теги |
+|---|---|---|
+| push в ветку §dev…§ | §ghcr.io/beatlezhis/aifolio§, §ghcr.io/beatlezhis/aifolio-renderer§ | хэш коммита |
+| push тега §vX.Y.Z§ | те же | §X.Y.Z§ и §latest§ (у пре-релизов §latest§ не бывает) |
+
+Сборка идёт под §linux/amd64§ и §linux/arm64§; Go кросс-компилируется на машине сборки, под эмуляцией выполняются только шаги Debian. Ничего не публикуется, пока оба образа не пройдут дымовую проверку: версия в бинарнике, наличие Quarto, обёртки и ассетов, рендер пробного документа и отказ в сети у рендера.
+
+Репозиторий приватный, поэтому пакеты тоже приватные: для §docker pull§ нужен вход в ghcr.io с токеном, у которого есть §read:packages§, а в кластере — §imagePullSecret§.
+
+Локальная сборка (нужен BuildKit):
+
+§§§bash
+docker build --target runtime  -t aifolio:dev --build-arg VERSION="$(git rev-parse --short HEAD)" .
+docker build --target renderer -t aifolio-renderer:dev --build-arg VERSION="$(git rev-parse --short HEAD)" .
+§§§
+
 ## Kubernetes
 
 ```bash
