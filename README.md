@@ -142,7 +142,7 @@ docker build --target renderer -t aifolio-renderer:dev --build-arg VERSION="$(gi
 
 ```bash
 helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
-  --version 0.1.5 --namespace aifolio --create-namespace -f values.yaml
+  --version 0.1.6 --namespace aifolio --create-namespace -f values.yaml
 ```
 
 Топологию выбирает один переключатель `mode`, как `VMSingle` и `VMCluster` у Victoria Metrics. Остальное — производное от него: чарт отказывается рендерить настройки, которые режиму противоречат.
@@ -196,7 +196,7 @@ helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
 source:
   repoURL: ghcr.io/beatlezhis/aifolio-chart
   chart: aifolio-chart
-  targetRevision: 0.1.5
+  targetRevision: 0.1.6
   helm:
     valueFiles: [$values/<приложение>/values.yaml]
 ```

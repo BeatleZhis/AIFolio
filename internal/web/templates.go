@@ -12,8 +12,12 @@ main{max-width:960px;margin:1.5rem auto;padding:0 1rem}h1{font-size:1.35rem;marg
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1rem 1.2rem;margin-bottom:1rem}
 table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.5rem .4rem;border-bottom:1px solid var(--line);vertical-align:top}
 th{color:var(--muted);font-weight:500}a{color:var(--accent)}
-button,.btn{font:inherit;background:var(--accent);color:#fff;border:0;border-radius:6px;padding:.45rem .9rem;cursor:pointer;text-decoration:none;display:inline-block}
-button.secondary,.btn.secondary{background:transparent;color:var(--accent);border:1px solid var(--accent)}button.danger{background:var(--bad)}
+button,.btn{font:inherit;line-height:1.25;display:inline-flex;align-items:center;justify-content:center;gap:.35rem;min-height:2.1rem;padding:.35rem .9rem;border:1px solid transparent;border-radius:6px;background:var(--accent);color:#fff;text-decoration:none;cursor:pointer;vertical-align:middle;white-space:nowrap}
+button:hover,.btn:hover{filter:brightness(1.08)}
+button:focus-visible,.btn:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button.secondary,.btn.secondary{background:transparent;color:var(--accent);border-color:var(--accent)}
+button.danger,.btn.danger{background:transparent;color:var(--bad);border-color:var(--bad)}
+button.secondary:hover,button.danger:hover,.btn.secondary:hover,.btn.danger:hover,a.btn:hover{filter:none;background:color-mix(in srgb,currentColor 10%,transparent)}
 input,select{font:inherit;padding:.4rem .6rem;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);max-width:100%}
 label{display:block;margin:.6rem 0 .25rem;color:var(--muted)}.row{display:flex;gap:.8rem;align-items:end;flex-wrap:wrap}.row>*{flex:1 1 12rem}
 .badge{display:inline-block;padding:.1rem .55rem;border-radius:999px;font-size:.8rem;border:1px solid var(--line)}
@@ -25,6 +29,8 @@ code{background:var(--bg);padding:.1rem .35rem;border-radius:4px;word-break:brea
 .muted{color:var(--muted)}.inline{display:inline}.right{margin-left:auto}.notice{border-left:3px solid var(--warn);padding:.4rem .8rem;background:var(--card)}
 form.inline{display:inline}nav.tabs a{margin-right:1rem}
 .login{max-width:26rem}.login input{width:100%}.login p:last-child{margin-bottom:0}
+.page-head{display:flex;align-items:center;gap:1rem;flex-wrap:wrap;margin:0 0 1rem}.page-head h1{margin:0;min-width:0}
+.actions{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;margin-left:auto}
 `
 
 const layout = `{{define "base"}}<!doctype html>
@@ -54,14 +60,10 @@ const listTmpl = `{{define "content"}}<h1>Мои артефакты</h1>
 {{else}}<tr><td colspan="5" class="muted">Пока пусто. Опубликуйте первый документ через MCP-инструмент <code>publish_artifact</code>.</td></tr>{{end}}</table></div>
 <p class="muted">Публикация: <code>POST {{.BaseURL}}/mcp</code> с заголовком <code>Authorization: Bearer &lt;токен&gt;</code>. Токены — на вкладке <a href="/dashboard/connections">Подключения</a>.</p>{{end}}`
 
-const detailTmpl = `{{define "content"}}<h1>{{.Artifact.Title}}</h1>
+const detailTmpl = `{{define "content"}}<div class="page-head"><h1>{{.Artifact.Title}}</h1><div class="actions">{{if .Artifact.Published}}<a class="btn" href="{{.Artifact.URL}}" target="_blank" rel="noopener">Открыть</a>{{end}}{{if .Deleted}}<form class="inline" method="post" action="/dashboard/artifacts/{{.Artifact.ArtifactID}}/restore"><input type="hidden" name="_csrf" value="{{.CSRF}}"><input type="hidden" name="version" value="{{.Artifact.Version}}"><button class="secondary">Восстановить</button></form>{{else}}<form class="inline" method="post" action="/dashboard/artifacts/{{.Artifact.ArtifactID}}/delete" onsubmit="return confirm('Закрыть публичную ссылку? Через 30 дней документ будет удалён безвозвратно.')"><input type="hidden" name="_csrf" value="{{.CSRF}}"><input type="hidden" name="version" value="{{.Artifact.Version}}"><button class="danger">Удалить</button></form>{{end}}</div></div>
 {{if .Flash}}<div class="card notice">{{.Flash}}</div>{{end}}
-<div class="card"><p><span class="badge {{if .Artifact.Published}}succeeded{{end}}">{{if .Artifact.Published}}опубликовано{{else}}не опубликовано{{end}}</span>
-<span class="badge">{{.Artifact.Format}}</span> <span class="muted">версия {{.Artifact.Version}}</span></p>
-<p>{{if .Artifact.Published}}<a class="btn" href="{{.Artifact.URL}}" target="_blank" rel="noopener">Открыть публичную ссылку</a> <span class="muted">{{.Artifact.URL}}</span>{{else}}<span class="muted">Публичная ссылка появится после успешной сборки.</span>{{end}}</p>
-{{if .Deleted}}<p class="muted">Ссылка закрыта. Восстановление возможно в течение 30 дней.</p>
-<form method="post" action="/dashboard/artifacts/{{.Artifact.ArtifactID}}/restore"><input type="hidden" name="_csrf" value="{{.CSRF}}"><input type="hidden" name="version" value="{{.Artifact.Version}}"><button>Восстановить</button></form>
-{{else}}<form method="post" action="/dashboard/artifacts/{{.Artifact.ArtifactID}}/delete" onsubmit="return confirm('Закрыть публичную ссылку?')"><input type="hidden" name="_csrf" value="{{.CSRF}}"><input type="hidden" name="version" value="{{.Artifact.Version}}"><button class="danger">Удалить</button></form>{{end}}</div>
+<div class="card"><p><span class="badge {{if .Artifact.Published}}succeeded{{end}}">{{if .Artifact.Published}}опубликовано{{else if .Deleted}}ссылка закрыта{{else}}не опубликовано{{end}}</span> <span class="badge">{{.Artifact.Format}}</span> <span class="muted">версия {{.Artifact.Version}}</span></p>
+{{if .Artifact.Published}}<p class="muted">Публичная ссылка: <code>{{.Artifact.URL}}</code></p>{{else if .Deleted}}<p class="muted">Ссылка закрыта. Восстановление возможно в течение 30 дней.</p>{{else}}<p class="muted">Публичная ссылка появится после успешной сборки.</p>{{end}}</div>
 <div class="card"><h2>Ревизии</h2><table><tr><th>Сборка</th><th>Статус</th><th>Создана</th><th>Причина</th><th></th></tr>
 {{range .Revisions}}<tr><td><code>{{short .BuildID}}</code></td><td><span class="badge {{.Status}}">{{.Status}}</span>{{if .Published}} <span class="muted">· публикуется</span>{{end}}</td><td class="muted">{{.CreatedAt}}</td><td class="muted">{{.Error}}</td>
 <td>{{if and (eq .Status "succeeded") (not .Published)}}<form method="post" action="/dashboard/artifacts/{{$.Artifact.ArtifactID}}/rollback"><input type="hidden" name="_csrf" value="{{$.CSRF}}"><input type="hidden" name="version" value="{{$.Artifact.Version}}"><input type="hidden" name="build_id" value="{{.BuildID}}"><button class="secondary">Откатить</button></form>{{end}}</td></tr>{{else}}<tr><td colspan="5" class="muted">Ревизий нет.</td></tr>{{end}}</table></div>
