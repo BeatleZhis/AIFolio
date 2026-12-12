@@ -3,6 +3,8 @@ package web
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"html/template"
 	"log/slog"
@@ -57,7 +59,7 @@ func New(d Deps) (*Web, error) {
 	}
 	w := &Web{d: d, tmpl: map[string]*template.Template{}}
 	for name, body := range map[string]string{"login": loginTmpl, "list": listTmpl, "detail": detailTmpl, "connections": connectionsTmpl, "created": createdTmpl, "error": errorTmpl} {
-		t, err := template.New(name).Funcs(funcs).Parse("{{define \"css\"}}" + style + "{{end}}" + layout + body)
+		t, err := template.New(name).Funcs(funcs).Parse("{{define \"css\"}}" + style + "{{end}}" + withDashboardScript(layout) + body)
 		if err != nil {
 			return nil, err
 		}
@@ -220,12 +222,45 @@ func (w *Web) fail(res http.ResponseWriter, r *http.Request, err error) {
 	w.render(res, status, "error", &pageData{Title: title, Message: msg, User: nil, CSRF: "", BaseURL: w.d.Cfg.PublicBaseURL})
 }
 
+// dashboardJS is the one script the dashboard runs. The CSP admits it by
+// hash, so nothing a document or a parameter could bring along ever runs
+// here: copying a link, selecting it whole with one click, and asking before
+// a destructive form submits. Inline handlers never ran under that CSP,
+// which is why the delete confirmation used to be silently missing.
+const dashboardJS = `(function(){
+document.addEventListener('click',function(e){
+var t=e.target;
+if(t.matches&&t.matches('[data-select-all]')){t.select()}
+var b=t.closest?t.closest('[data-copy]'):null;
+if(!b)return;
+var f=document.getElementById(b.getAttribute('data-copy'));
+if(!f)return;
+var done=function(){var old=b.textContent;b.textContent='Скопировано';b.disabled=true;setTimeout(function(){b.textContent=old;b.disabled=false},1500)};
+var legacy=function(){f.select();try{document.execCommand('copy')}catch(x){}done()};
+if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(f.value).then(done,legacy)}else{legacy()}
+});
+document.addEventListener('submit',function(e){
+var f=e.target;
+if(f&&f.getAttribute&&f.hasAttribute('data-confirm')&&!window.confirm(f.getAttribute('data-confirm'))){e.preventDefault()}
+});
+})();`
+
+var dashboardScriptHash = func() string {
+	sum := sha256.Sum256([]byte(dashboardJS))
+	return "sha256-" + base64.StdEncoding.EncodeToString(sum[:])
+}()
+
+// withDashboardScript puts the script on every page the service renders.
+func withDashboardScript(tmpl string) string {
+	return strings.Replace(tmpl, "</body>", "<script>"+dashboardJS+"</script></body>", 1)
+}
+
 // securityHeaders is the baseline for every page the service itself renders.
 func (w *Web) securityHeaders(h http.Header) {
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
-	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src '"+dashboardScriptHash+"'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 }
 
 func (w *Web) home(res http.ResponseWriter, r *http.Request) {
