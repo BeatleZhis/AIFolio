@@ -142,7 +142,7 @@ docker build --target renderer -t aifolio-renderer:dev --build-arg VERSION="$(gi
 
 ```bash
 helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
-  --version 0.1.8 --namespace aifolio --create-namespace -f values.yaml
+  --version 0.1.9 --namespace aifolio --create-namespace -f values.yaml
 ```
 
 Топологию выбирает один переключатель `mode`, как `VMSingle` и `VMCluster` у Victoria Metrics. Остальное — производное от него: чарт отказывается рендерить настройки, которые режиму противоречат.
@@ -186,7 +186,7 @@ helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
 **Вход: Ingress и HTTPRoute.** Включаются вместе или по отдельности:
 
 - `ingress.enabled` — два Ingress: приложение и reader. На reader'е сервис сам отвечает только на `/d/*`, `/healthz` и `/readyz`, а cookie сессии host-only. Срезание `Cookie` и `Authorization` на краю — опция: ingress-nginx по умолчанию отклоняет `configuration-snippet`, поэтому эту аннотацию добавляют, включив snippets на контроллере.
-- `httpRoute.enabled` — два `HTTPRoute` с `parentRefs` на ваши Gateway. `HTTPRoute` не умеет портабельно убирать заголовки запроса, поэтому на публичном хосте полагаются на сам сервис. Свои фильтры реализации — через `httpRoute.readerFilters`.
+- `httpRoute.enabled` — два `HTTPRoute` с `parentRefs` на ваши Gateway. Читательский хост может выходить через другой Gateway, чем приложение: например, документ — через публичный, дашборд — через внутренний (`httpRoute.readerParentRefs`). Публичный Gateway, который принимает маршруты только из отмеченных пространств, требует метки на пространстве релиза (`kubectl label namespace aifolio envoy-gateway/expose=public`). `HTTPRoute` не умеет портабельно убирать заголовки запроса, поэтому на публичном хосте полагаются на сам сервис. Свои фильтры реализации — через `httpRoute.readerFilters`.
 
 **Сертификат.** TLS-Secret для Ingress создаёт то, что выпускает сертификаты в кластере: например, cert-manager по аннотации Ingress (пример [single-ingress.yaml](deploy/helm/examples/single-ingress.yaml)). Если сертификаты выпускаются вне кластера и лежат в хранилище — так кладёт wildcard в Vault [lego-vault-sync](https://github.com/BeatleZhis/lego-vault-sync) — чарт достанет его через External Secrets Operator: `ingress.certificate.externalSecret` собирает Secret типа `kubernetes.io/tls` из удалённого объекта, а при необходимости создаёт и ClusterSecretStore под отдельное хранилище сертификатов.
 
@@ -196,7 +196,7 @@ helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
 source:
   repoURL: ghcr.io/beatlezhis/aifolio-chart
   chart: aifolio-chart
-  targetRevision: 0.1.8
+  targetRevision: 0.1.9
   helm:
     valueFiles: [$values/<приложение>/values.yaml]
 ```

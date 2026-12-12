@@ -5,6 +5,9 @@
 {{- $np := .Values.networkPolicy }}
 {{- $cluster := eq (include "aifolio.mode" .) "cluster" -}}
 {{- $port := .Values.service.port }}
+{{- /* The old single value keeps working as a list of one. */ -}}
+{{- $gateways := .Values.networkPolicy.gatewayNamespaces | default list }}
+{{- with .Values.networkPolicy.gatewayNamespace }}{{- $gateways = append $gateways . }}{{- end }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -28,14 +31,16 @@ spec:
         - protocol: TCP
           port: {{ $port }}
     {{- end }}
-    {{- if and .Values.httpRoute.enabled $np.gatewayNamespace }}
+    {{- if .Values.httpRoute.enabled }}
+    {{- range $ns := $gateways }}
     - from:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: {{ $np.gatewayNamespace | quote }}
+              kubernetes.io/metadata.name: {{ $ns | quote }}
       ports:
         - protocol: TCP
           port: {{ $port }}
+    {{- end }}
     {{- end }}
     {{- if $cluster }}
     # Render Jobs fetch sources and upload results.

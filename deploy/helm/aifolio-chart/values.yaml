@@ -242,8 +242,9 @@ networkPolicy:
   enabled: true
   # Namespace of the ingress controller allowed to reach the application.
   ingressNamespace: ingress-nginx
-  # Namespace of the Gateway allowed to reach both hosts (httpRoute.enabled).
-  gatewayNamespace: ""
+  # Namespaces of the Gateways allowed to reach the hosts (httpRoute.enabled).
+  gatewayNamespaces: []
+  #  - gateways
   # Cluster mode: namespace and port of an in-cluster S3 service the API
   # writes to.
   s3Namespace: minio
@@ -313,6 +314,13 @@ httpRoute:
   # Implementation-specific filters for the reader route (header removal
   # policies and the like), passed through as written.
   readerFilters: []
+  # The reader host may be exposed through other Gateways than the
+  # application: a public one for documents, an internal one for the
+  # dashboard. Empty means the same Gateways as parentRefs.
+  readerParentRefs: []
+  #  - name: edge-public
+  #    namespace: gateways
+  #    sectionName: https
   gateway:
     create: false
     name: ""

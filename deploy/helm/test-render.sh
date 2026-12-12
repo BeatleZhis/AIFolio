@@ -169,6 +169,23 @@ refuses "administrator with two password sources" "not both" --set auth.admin.en
 refuses "administrator with a short password" "at least 8 characters" --set auth.admin.enabled=true --set auth.admin.password=short
 refuses "password login without a session secret" "dashboard login needs AUTH_SESSION_SECRET" --set 'auth.loginProviders={password}'
 
+echo "== HTTPRoute: the reader host behind its own Gateway =="
+out=$(rendered -f examples/single.yaml --set ingress.enabled=false --set httpRoute.readerParentRefs[0].name=edge-public --set httpRoute.readerParentRefs[0].namespace=gateways-public --set httpRoute.readerParentRefs[0].sectionName=https)
+count "two gateways" "$out" 2 HTTPRoute
+app=$(awk "/^kind: HTTPRoute/{n++} n==1" <<<"$out"); reader=$(awk "/^kind: HTTPRoute/{n++} n==2" <<<"$out")
+refuse "two gateways" "$app" "edge-public"
+expect "two gateways" "$app" "- name: edge"
+expect "two gateways" "$reader" "name: edge-public"
+expect "two gateways" "$reader" "namespace: gateways-public"
+# Without a list of its own, the reader route follows the application's parents.
+out=$(rendered -f examples/single.yaml --set ingress.enabled=false)
+reader=$(awk "/^kind: HTTPRoute/{n++} n==2" <<<"$out")
+expect "one list of parents" "$reader" "- name: edge"
+# Every Gateway namespace gets its own rule in the API policy.
+out=$(rendered -f examples/single.yaml --set ingress.enabled=false --set "networkPolicy.gatewayNamespaces={a,b}")
+expect "gateway namespaces" "$out" 'kubernetes.io/metadata.name: "a"'
+expect "gateway namespaces" "$out" 'kubernetes.io/metadata.name: "b"'
+
 echo "== cluster full: PostgreSQL, ESO, Ingress, Gateway API =="
 out=$(rendered -f examples/cluster.yaml)
 counts "cluster" "$out" Deployment:2 Cluster:1 ExternalSecret:2 Ingress:2 HTTPRoute:2 Gateway:1 ServiceMonitor:1 \

@@ -7,6 +7,21 @@ hosts:
   app: artifacts.beatlezhis.ru
   reader: read-artifacts.beatlezhis.ru
 
+# Gateway API: the reader host goes out through the public Envoy Gateway,
+# the application (dashboard, API, MCP) stays behind the private one. Both
+# terminate TLS with the wildcard certificate. The Ingress below stays until
+# DNS is moved from nginx (192.168.1.200) to the Gateways.
+httpRoute:
+  enabled: true
+  parentRefs:
+    - name: envoy-gateway-private
+      namespace: envoy-gateway
+      sectionName: https
+  readerParentRefs:
+    - name: envoy-gateway-public
+      namespace: envoy-gateway-public
+      sectionName: https
+
 ingress:
   enabled: true
   className: nginx
@@ -55,9 +70,10 @@ auth:
     email: me@zhis.su
     existingSecret: aifolio-admin
 
-# The namespace of the ingress controller allowed to reach the service.
+# Namespaces of the ingress controller and the Gateways allowed to reach the service.
 networkPolicy:
   ingressNamespace: nginx-ingress
+  gatewayNamespaces: [envoy-gateway, envoy-gateway-public]
 
 # The home lab: one pod on the NFS storage class, reached at the addresses
 # above, on the images of the chart's release.
