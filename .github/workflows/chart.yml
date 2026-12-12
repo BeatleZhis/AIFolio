@@ -45,7 +45,10 @@ jobs:
           echo "$GITHUB_TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
           # Helm 4 pushes archives only, never a chart directory.
           helm package "$chart" --destination "$RUNNER_TEMP" > /dev/null
-          helm push "$RUNNER_TEMP/aifolio-chart-$version.tgz" "oci://ghcr.io/$repo-chart"
+          # The target is the repository prefix: Helm appends the chart name,
+          # so the artifact lands at ghcr.io/<owner>/aifolio-chart, the address
+          # the documentation tells people to install from.
+          helm push "$RUNNER_TEMP/aifolio-chart-$version.tgz" "oci://ghcr.io/$repo"
           # What a cluster will pull is what was just pushed.
           mkdir -p "$RUNNER_TEMP/pulled"
           helm pull "oci://ghcr.io/$repo-chart" --version "$version" --destination "$RUNNER_TEMP/pulled" > /dev/null
