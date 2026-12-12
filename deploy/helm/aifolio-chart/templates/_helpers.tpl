@@ -97,14 +97,14 @@ env:
        the administrator's password among them. */}}
 {{- define "aifolio.authEnv" -}}
 {{- if .Values.auth.admin.enabled }}
-- name: AIFOLIO_BOOTSTRAP_ADMIN_EMAIL
+- name: AIFOLIO_AUTH_BOOTSTRAP_ADMIN_EMAIL
   value: {{ .Values.auth.admin.email | quote }}{{ if .Values.auth.admin.existingSecret }}
-- name: AIFOLIO_BOOTSTRAP_ADMIN_PASSWORD
+- name: AIFOLIO_AUTH_BOOTSTRAP_ADMIN_PASSWORD
   valueFrom:
     secretKeyRef:
       name: {{ .Values.auth.admin.existingSecret }}
       key: password{{ else }}
-- name: AIFOLIO_BOOTSTRAP_ADMIN_PASSWORD
+- name: AIFOLIO_AUTH_BOOTSTRAP_ADMIN_PASSWORD
   value: {{ .Values.auth.admin.password | quote }}{{ end }}
 {{- end }}
 {{- end -}}

@@ -3,7 +3,7 @@
 # an Ingress and HTTPRoutes.
 #
 #   helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
-#     --version 0.1.1 --namespace aifolio --create-namespace -f single.yaml
+#     --version 0.1.2 --namespace aifolio --create-namespace -f single.yaml
 mode: single
 
 hosts:
