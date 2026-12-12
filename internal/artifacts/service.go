@@ -24,9 +24,10 @@ import (
 
 // Deps are the service's collaborators and bounds.
 type Deps struct {
-	Store          store.Store
-	Bodies         *store.Bodies
-	Limits         domain.Limits
+	Store  store.Store
+	Bodies *store.Bodies
+	Limits domain.Limits
+	// BaseURL is the origin public document links point at.
 	BaseURL        string
 	TransferSecret string
 	// TotalDeadline bounds how long a running build's capability stays valid.

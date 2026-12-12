@@ -35,3 +35,35 @@ func TestDevLoginIsConfinedToLoopback(t *testing.T) {
 		}
 	}
 }
+
+// Public document links point at the reader host when one is configured and
+// at the service's own origin otherwise; the scheme always follows the base.
+func TestReaderURL(t *testing.T) {
+	c := &Config{PublicBaseURL: "https://aifolio.example.com"}
+	if got := c.ReaderURL(); got != "https://aifolio.example.com" {
+		t.Fatalf("without a reader host: %s", got)
+	}
+	c.PublicHosts = []string{"read.aifolio.example.com", "read2.aifolio.example.com"}
+	if got := c.ReaderURL(); got != "https://read.aifolio.example.com" {
+		t.Fatalf("with reader hosts the first one is used: %s", got)
+	}
+	c.PublicBaseURL = "http://localhost:8080"
+	if got := c.ReaderURL(); got != "http://read.aifolio.example.com" {
+		t.Fatalf("the scheme follows the base URL: %s", got)
+	}
+}
+
+func TestPublicHostsMustBeBareHostnames(t *testing.T) {
+	for _, bad := range []string{"https://read.example.com", "read.example.com/d", "user@read.example.com", " read.example.com", ""} {
+		c := devConfig("http://localhost:8080")
+		c.PublicHosts = []string{bad}
+		if err := c.Validate("serve"); err == nil || !strings.Contains(err.Error(), "PUBLIC_HOSTS") {
+			t.Fatalf("%q accepted (%v)", bad, err)
+		}
+	}
+	c := devConfig("http://localhost:8080")
+	c.PublicHosts = []string{"read.localhost:8099"}
+	if err := c.Validate("serve"); err != nil {
+		t.Fatalf("a host with a port is a hostname too: %v", err)
+	}
+}

@@ -21,7 +21,8 @@ const EnvPrefix = "AIFOLIO_"
 type Config struct {
 	// PublicBaseURL is the origin users reach the service at, without a trailing slash.
 	PublicBaseURL string
-	// PublicHosts are hostnames that only serve the public reader.
+	// PublicHosts are hostnames that only serve the public reader. The first
+	// of them is where public document links point; see ReaderURL.
 	PublicHosts    []string
 	ListenAddr     string
 	LogLevel       string
@@ -158,6 +159,21 @@ func list(name string) []string {
 }
 
 type parser struct{ errs []error }
+
+// ReaderURL is the origin public document links point at: the first of
+// PublicHosts when a reader host is configured, otherwise the service's own
+// origin, which then serves the reader too. The scheme is always the one of
+// PublicBaseURL: the hosts of one installation share it.
+func (c *Config) ReaderURL() string {
+	if len(c.PublicHosts) == 0 {
+		return c.PublicBaseURL
+	}
+	u, err := url.Parse(c.PublicBaseURL)
+	if err != nil || u.Scheme == "" {
+		return c.PublicBaseURL
+	}
+	return u.Scheme + "://" + c.PublicHosts[0]
+}
 
 func (p *parser) integer(name string, def int64) int64 {
 	v, ok := env(name)
@@ -366,6 +382,12 @@ func (c *Config) Validate(role string) error {
 		need(c.PublicBaseURL != "", "PUBLIC_BASE_URL is required")
 		need(strings.HasPrefix(c.PublicBaseURL, "https://") || strings.HasPrefix(c.PublicBaseURL, "http://"),
 			"PUBLIC_BASE_URL must be an absolute http(s) URL")
+		for _, h := range c.PublicHosts {
+			// A host is matched against the Host header as it is: no scheme,
+			// no path, no padding.
+			need(h != "" && !strings.Contains(h, "://") && !strings.ContainsAny(h, "/@ ") && h == strings.TrimSpace(h),
+				"PUBLIC_HOSTS entries must be bare hostnames, got "+strconv.Quote(h))
+		}
 		if c.Auth.DevLoginEmail != "" {
 			need(isLoopback(c.PublicBaseURL), "DEV_LOGIN_EMAIL is only allowed when PUBLIC_BASE_URL is on loopback")
 		}
