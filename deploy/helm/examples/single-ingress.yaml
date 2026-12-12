@@ -1,0 +1,23 @@
+# Mode "single" behind a Kubernetes Ingress. TLS is issued by cert-manager
+# from the Ingress annotation, and external-dns writes the records from the
+# Ingress hosts: nothing is registered by hand.
+mode: single
+
+hosts:
+  app: aifolio.example.com
+  reader: read-aifolio.example.com
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-staging-with-beget
+    external-dns.alpha.kubernetes.io/ttl: "60"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+  tls:
+    - secretName: aifolio-tls
+      hosts: [aifolio.example.com, read-aifolio.example.com]
+
+# The namespace of the ingress controller allowed to reach the service.
+networkPolicy:
+  ingressNamespace: nginx-ingress

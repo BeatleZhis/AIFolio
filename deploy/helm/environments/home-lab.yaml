@@ -1,0 +1,57 @@
+# Mode "single" behind a Kubernetes Ingress. TLS is issued by cert-manager
+# from the Ingress annotation, and external-dns writes the records from the
+# Ingress hosts: nothing is registered by hand.
+mode: single
+
+hosts:
+  app: artifacts.beatlezhis.ru
+  reader: read-artifacts.beatlezhis.ru
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-staging-with-beget
+    external-dns.alpha.kubernetes.io/ttl: "60"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+  tls:
+    - secretName: aifolio-tls
+      hosts: [artifacts.beatlezhis.ru, read-artifacts.beatlezhis.ru]
+
+# The alternative used elsewhere in this cluster: the wildcard certificate that
+# lego-vault-sync keeps in Vault, synced by External Secrets Operator. The
+# certificate there expired on 2026-11-21 and cannot be renewed until the DNS
+# provider credentials are fixed, so cert-manager is used until then.
+#
+#  ingress:
+#    annotations: {external-dns.alpha.kubernetes.io/ttl: "60"}
+#    certificate:
+#      externalSecret:
+#        enabled: true
+#        remoteKey: "*.beatlezhis.ru"
+#        secretStore:
+#          create:
+#            name: vault-tls
+#            spec:
+#              provider:
+#                vault:
+#                  server: https://vault.beatlezhis.ru
+#                  path: tls
+#                  version: v2
+#                  auth:
+#                    kubernetes:
+#                      mountPath: kubernetes
+#                      role: default
+#                      serviceAccountRef: {name: eso, namespace: external-secrets-operator}
+
+# The namespace of the ingress controller allowed to reach the service.
+networkPolicy:
+  ingressNamespace: nginx-ingress
+
+# The home lab: one pod on the NFS storage class, reached at the addresses
+# above. The released 0.1.0 image still needs a transfer secret for in-process
+# renders; from 0.1.1 the single mode runs without any secret.
+image:
+  tag: "0.1.0"
+secrets:
+  existingSecret: aifolio-env

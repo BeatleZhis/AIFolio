@@ -1,0 +1,47 @@
+{{- /* A TLS Secret synced from the secret store by External Secrets Operator. */ -}}
+{{- $c := .Values.ingress.certificate.externalSecret -}}
+{{- if $c.enabled }}
+{{- $validate := include "aifolio.validate" . -}}
+{{- $name := $c.secretName | default (printf "%s-tls" (include "aifolio.fullname" .)) -}}
+{{- with $c.secretStore.create }}
+apiVersion: external-secrets.io/v1
+kind: ClusterSecretStore
+metadata:
+  name: {{ .name }}
+  labels:
+    {{- include "aifolio.labels" $ | nindent 4 }}
+spec:
+  {{- toYaml .spec | nindent 2 }}
+---
+{{- end }}
+apiVersion: {{ $c.apiVersion }}
+kind: ExternalSecret
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "aifolio.labels" $ | nindent 4 }}
+spec:
+  refreshInterval: {{ $c.refreshInterval | quote }}
+  secretStoreRef:
+    kind: {{ $c.secretStore.kind }}
+    name: {{ $c.secretStore.name }}
+  target:
+    name: {{ $name }}
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      engineVersion: v2
+      type: kubernetes.io/tls
+      data:
+        tls.crt: {{ printf "{{ .%s }}" $c.certificateKey | quote }}
+        tls.key: {{ printf "{{ .%s }}" $c.privateKeyKey | quote }}
+  data:
+    - secretKey: cert
+      remoteRef:
+        key: {{ $c.remoteKey | quote }}
+        property: {{ $c.certificateKey | quote }}
+    - secretKey: key
+      remoteRef:
+        key: {{ $c.remoteKey | quote }}
+        property: {{ $c.privateKeyKey | quote }}
+{{- end }}

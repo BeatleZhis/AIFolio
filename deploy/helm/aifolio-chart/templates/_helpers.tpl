@@ -152,6 +152,20 @@ affinity:
 {{- if and $es.enabled $missing -}}
 {{- fail (printf "secrets.externalSecret.keys lacks %s, which the enabled features require" (join ", " $missing)) -}}
 {{- end -}}
+{{- $cert := .Values.ingress.certificate.externalSecret -}}
+{{- if $cert.enabled -}}
+{{- if not $cert.remoteKey -}}
+{{- fail "ingress.certificate.externalSecret.remoteKey must name the object that holds the certificate" -}}
+{{- end -}}
+{{- $certName := $cert.secretName | default (printf "%s-tls" (include "aifolio.fullname" .)) -}}
+{{- $certUsed := eq (.Values.httpRoute.gateway.tlsSecretName | toString) $certName -}}
+{{- range .Values.ingress.tls -}}
+{{- if eq (.secretName | toString) $certName -}}{{- $certUsed = true -}}{{- end -}}
+{{- end -}}
+{{- if not $certUsed -}}
+{{- fail (printf "ingress.certificate.externalSecret: nothing uses the Secret %s: name it in ingress.tls[].secretName or httpRoute.gateway.tlsSecretName" $certName) -}}
+{{- end -}}
+{{- end -}}
 {{- if and .Values.httpRoute.enabled (not .Values.httpRoute.parentRefs) -}}
 {{- fail "httpRoute.enabled: httpRoute.parentRefs must name the Gateway(s) that own the hostnames" -}}
 {{- end -}}

@@ -104,6 +104,27 @@ out=$(rendered --set single.persistence.enabled=false)
 count "single ephemeral" "$out" 0 PersistentVolumeClaim
 expect "single ephemeral" "$out" "sizeLimit: 10Gi"
 
+echo "== certificate from the secret store =="
+cert=(-f examples/single-ingress.yaml --set ingress.certificate.externalSecret.enabled=true --set 'ingress.certificate.externalSecret.remoteKey=*.example.com'
+  --set ingress.certificate.externalSecret.secretStore.create.name=vault-tls --set ingress.certificate.externalSecret.secretStore.create.spec.provider.vault.server=https://vault.example.com --set ingress.certificate.externalSecret.secretStore.create.spec.provider.vault.path=tls --set ingress.certificate.externalSecret.secretStore.create.spec.provider.vault.version=v2 --set ingress.certificate.externalSecret.secretStore.create.spec.provider.vault.auth.kubernetes.mountPath=kubernetes --set ingress.certificate.externalSecret.secretStore.create.spec.provider.vault.auth.kubernetes.role=eso --set ingress.certificate.externalSecret.secretStore.create.spec.provider.vault.auth.kubernetes.serviceAccountRef.name=eso --set ingress.certificate.externalSecret.secretStore.create.spec.provider.vault.auth.kubernetes.serviceAccountRef.namespace=external-secrets-operator)
+out=$(rendered "${cert[@]}")
+counts "certificate" "$out" ExternalSecret:1 ClusterSecretStore:1 Ingress:2 PersistentVolumeClaim:1
+count "certificate" "$out" 0 Cluster                              # the store is not a database cluster
+expect "certificate" "$out" "name: aifolio-tls"
+expect "certificate" "$out" 'type: kubernetes.io/tls'
+expect "certificate" "$out" "engineVersion: v2"
+expect "certificate" "$out" 'key: "*.example.com"'
+expect "certificate" "$out" 'property: "cert"'
+expect "certificate" "$out" 'property: "key"'
+expect "certificate" "$out" 'tls.crt: "{{ .cert }}"'
+expect "certificate" "$out" 'tls.key: "{{ .key }}"'
+expect "certificate" "$out" "kind: ClusterSecretStore"
+expect "certificate" "$out" "name: vault-tls"
+expect "certificate" "$out" "path: tls"
+refuses "certificate without a remote key" "remoteKey must name" "${cert[@]}" --set ingress.certificate.externalSecret.remoteKey=
+refuses "certificate nothing uses" "nothing uses the Secret" --set ingress.certificate.externalSecret.enabled=true
+refuses "certificate not referenced by the Ingress" "nothing uses the Secret" -f examples/single-ingress.yaml --set ingress.certificate.externalSecret.enabled=true --set 'ingress.certificate.externalSecret.remoteKey=*.example.com' --set ingress.certificate.externalSecret.secretName=other-tls
+
 echo "== cluster full: PostgreSQL, ESO, Ingress, Gateway API =="
 out=$(rendered -f examples/cluster.yaml)
 counts "cluster" "$out" Deployment:2 Cluster:1 ExternalSecret:2 Ingress:2 HTTPRoute:2 Gateway:1 ServiceMonitor:1 \

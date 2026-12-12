@@ -47,10 +47,11 @@ schemas = ENV.fetch('SCHEMAS')
 {
   'httproute' => ['httproute.yaml', 'HTTPRoute', 'v1'],
   'gateway' => ['gateway.yaml', 'Gateway', 'v1'],
-  'cluster' => ['cluster.yaml', 'Cluster', 'v1'],
+  'cluster-postgresql' => ['cluster.yaml', 'Cluster', 'v1'],
   'servicemonitor' => ['servicemonitor.yaml', 'ServiceMonitor', 'v1'],
   'externalsecret-v1beta1' => ['externalsecret-v1beta1.yaml', 'ExternalSecret', 'v1beta1'],
   'externalsecret-v1' => ['externalsecret-v1.yaml', 'ExternalSecret', 'v1'],
+  'clustersecretstore-external-v1' => ['externalsecret-v1.yaml', 'ClusterSecretStore', 'v1'],
 }.each do |out, (file, kind, version)|
   File.write(File.join(schemas, "#{out}.json"), JSON.generate(schema(File.join(crds, file), kind, version)))
 end
@@ -92,12 +93,14 @@ check() { # check <name> <helm args...>
   if printf '%s' "$rendered" | grep -q 'apiVersion: external-secrets.io/v1$'; then es=externalsecret-v1; fi
   printf '%s\n' "$rendered" | "$kc" -strict -summary -ignore-missing-schemas -schema-location default
   local pair
-  for pair in Cluster:cluster ExternalSecret:$es Gateway:gateway HTTPRoute:httproute ServiceMonitor:servicemonitor; do
+  for pair in Cluster:cluster-postgresql ExternalSecret:$es ClusterSecretStore:clustersecretstore-external-v1 Gateway:gateway HTTPRoute:httproute ServiceMonitor:servicemonitor; do
+    [ -s "$schemas/${pair#*:}.json" ] || { echo "no schema extracted for $pair" >&2; exit 1; }
     printf '%s\n' "$rendered" | ruby "$work/pick.rb" "${pair%%:*}" | "$kc" -strict -summary -schema-location "$schemas/${pair#*:}.json"
   done
 }
 check "single (default)"
 check "single with operators" -f examples/single.yaml
+check "certificate from the secret store" -f examples/single-ingress.yaml --set ingress.certificate.externalSecret.enabled=true --set 'ingress.certificate.externalSecret.remoteKey=*.example.com' --set ingress.certificate.externalSecret.secretStore.create.name=vault-tls --set ingress.certificate.externalSecret.secretStore.create.spec.provider.vault.server=https://vault.example.com --set ingress.certificate.externalSecret.secretStore.create.spec.provider.vault.path=tls --set ingress.certificate.externalSecret.secretStore.create.spec.provider.vault.version=v2 --set ingress.certificate.externalSecret.secretStore.create.spec.provider.vault.auth.kubernetes.mountPath=kubernetes --set ingress.certificate.externalSecret.secretStore.create.spec.provider.vault.auth.kubernetes.role=eso --set ingress.certificate.externalSecret.secretStore.create.spec.provider.vault.auth.kubernetes.serviceAccountRef.name=eso --set ingress.certificate.externalSecret.secretStore.create.spec.provider.vault.auth.kubernetes.serviceAccountRef.namespace=external-secrets-operator
 check "cluster full" -f examples/cluster.yaml
 check "cluster, ExternalSecret v1beta1 (operators of the v0.x line)" -f examples/cluster.yaml --set secrets.externalSecret.apiVersion=external-secrets.io/v1beta1
 check "cluster minimal" -f examples/cluster-minimal.yaml

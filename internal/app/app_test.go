@@ -549,3 +549,40 @@ func TestInProcessRenderNeedsNoTransferSecret(t *testing.T) {
 		h.t.Fatalf("reader: status %d, want 200 with a page: %.200s", status, body)
 	}
 }
+
+// Minting the first token is the bootstrap: the account appears with the
+// welcome document queued, and an existing account is returned as it is.
+func TestEnsureAccountBootstraps(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	u, created, err := h.app.EnsureAccount(ctx, "Bob@Example.com", "")
+	if err != nil || !created {
+		h.t.Fatalf("first call: created=%v err=%v", created, err)
+	}
+	if u.Email != "bob@example.com" {
+		h.t.Fatalf("email was not normalized: %q", u.Email)
+	}
+	p := &auth.Principal{UserID: u.ID, Kind: auth.KindHuman}
+	list, err := h.app.Svc.ListArtifacts(ctx, p, 10, 0)
+	if err != nil || len(list) != 1 || list[0].Title != "Знакомство с AIFolio" {
+		h.t.Fatalf("the new account's artifacts: %v (len %d), err=%v", titles(list), len(list), err)
+	}
+	again, created, err := h.app.EnsureAccount(ctx, u.ID, "")
+	if err != nil || created || again.ID != u.ID {
+		h.t.Fatalf("second call: created=%v err=%v id=%s", created, err, again.ID)
+	}
+	if list, err = h.app.Svc.ListArtifacts(ctx, p, 10, 0); err != nil || len(list) != 1 {
+		h.t.Fatalf("an existing account must not be onboarded twice: len %d, err=%v", len(list), err)
+	}
+	if _, _, err := h.app.EnsureAccount(ctx, "not-an-email", ""); err == nil {
+		h.t.Fatal("an invalid email must be refused, not made into an account")
+	}
+}
+
+func titles(list []artifacts.ArtifactInfo) []string {
+	out := make([]string, len(list))
+	for i, a := range list {
+		out[i] = a.Title
+	}
+	return out
+}

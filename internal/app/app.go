@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -234,6 +235,28 @@ func (a *App) Onboard(ctx context.Context, userID string) (*artifacts.Published,
 	p := &auth.Principal{UserID: userID, Kind: auth.KindAgent, Name: conn.Label, ConnectionID: conn.ID, Via: "system"}
 	return a.Svc.Publish(ctx, artifacts.PublishInput{Principal: p, IdempotencyKey: onboarding.IDempotencyKey,
 		Source: artifacts.Source{Filename: "overview.md", Data: []byte(onboarding.Overview(a.Cfg.PublicBaseURL)), Format: domain.FormatMarkdown}})
+}
+
+// EnsureAccount returns the account with this email or id, creating it when it
+// does not exist yet; a new account gets the welcome document queued. It is the
+// bootstrap behind "token create": an administrator who may mint tokens need
+// not create the account first.
+func (a *App) EnsureAccount(ctx context.Context, idOrEmail, name string) (*domain.User, bool, error) {
+	u, err := a.Accounts.FindUser(ctx, idOrEmail)
+	if err == nil {
+		return u, false, nil
+	}
+	if !domain.IsKind(err, domain.KindNotFound) {
+		return nil, false, err
+	}
+	u, err = a.Accounts.CreateUser(ctx, domain.NormalizeEmail(idOrEmail), name)
+	if err != nil {
+		return nil, false, err
+	}
+	if _, err := a.Onboard(ctx, u.ID); err != nil {
+		return nil, true, fmt.Errorf("account created, but the welcome document could not be queued: %w", err)
+	}
+	return u, true, nil
 }
 
 // OnboardAll seeds the document for every account that has no artifacts yet,

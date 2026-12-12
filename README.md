@@ -157,7 +157,7 @@ helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
 
 **Переход между режимами переносит данные из SQLite в PostgreSQL. Инструмента миграции нет:** нужно новое пространство имён и повторная публикация артефактов. Если рост ожидаем, начинайте сразу с §cluster§.
 
-Готовые наборы значений: [single.yaml](deploy/helm/examples/single.yaml) — один под с PVC, вход через IdP и оба вида входа; [cluster.yaml](deploy/helm/examples/cluster.yaml) — всё включено; [cluster-minimal.yaml](deploy/helm/examples/cluster-minimal.yaml) — внешние база и S3, свои секреты, только Ingress.
+Готовые наборы значений: [single.yaml](deploy/helm/examples/single.yaml) — один под с PVC, вход через IdP и оба вида входа; [cluster.yaml](deploy/helm/examples/cluster.yaml) — всё включено; [single-ingress.yaml](deploy/helm/examples/single-ingress.yaml) — один под за Ingress, сертификат от cert-manager, DNS от external-dns; [cluster-minimal.yaml](deploy/helm/examples/cluster-minimal.yaml) — внешние база и S3, свои секреты, только Ingress.
 
 | Флаг | Что создаёт | Режим |
 |---|---|---|
@@ -177,6 +177,8 @@ helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
 
 - §ingress.enabled§ — два Ingress: приложение и reader. На reader'е сервис сам отвечает только на §/d/*§, §/healthz§ и §/readyz§, а cookie сессии host-only. Срезание §Cookie§ и §Authorization§ на краю — опция: ingress-nginx по умолчанию отклоняет §configuration-snippet§, поэтому эту аннотацию добавляют, включив snippets на контроллере.
 - §httpRoute.enabled§ — два §HTTPRoute§ с §parentRefs§ на ваши Gateway. §HTTPRoute§ не умеет портабельно убирать заголовки запроса, поэтому на публичном хосте полагаются на сам сервис. Свои фильтры реализации — через §httpRoute.readerFilters§.
+
+**Сертификат.** TLS-Secret для Ingress создаёт то, что выпускает сертификаты в кластере: например, cert-manager по аннотации Ingress (пример [single-ingress.yaml](deploy/helm/examples/single-ingress.yaml)). Если сертификаты выпускаются вне кластера и лежат в хранилище — так кладёт wildcard в Vault [lego-vault-sync](https://github.com/BeatleZhis/lego-vault-sync) — чарт достанет его через External Secrets Operator: §ingress.certificate.externalSecret§ собирает Secret типа §kubernetes.io/tls§ из удалённого объекта, а при необходимости создаёт и ClusterSecretStore под отдельное хранилище сертификатов.
 
 **Argo CD.** У приложения источник указывает на OCI-репозиторий чарта:
 

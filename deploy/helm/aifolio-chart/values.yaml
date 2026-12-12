@@ -251,6 +251,35 @@ ingress:
   tls: []
   #  - secretName: aifolio-tls
   #    hosts: [aifolio.example.com, read.aifolio.example.com]
+  certificate:
+    # The TLS Secret from the secret store through External Secrets Operator,
+    # for clusters whose certificates are issued outside and kept in a store
+    # (lego-vault-sync, for one). The remote object must hold the PEM chain
+    # and the private key under two keys.
+    externalSecret:
+      enabled: false
+      apiVersion: external-secrets.io/v1
+      refreshInterval: 24h
+      # The TLS Secret the Ingress objects or the Gateway reference.
+      # Defaults to <release>-tls.
+      secretName: ""
+      secretStore:
+        kind: ClusterSecretStore
+        name: vault
+        # When set, the chart creates this store with the given spec, for a
+        # certificate mount the application's store does not cover.
+        create: {}
+        #  name: vault-tls
+        #  spec:
+        #    provider:
+        #      vault:
+        #        server: https://vault.example.com
+        #        path: tls
+        #        version: v2
+        #        auth: ...
+      remoteKey: "*.example.com"
+      certificateKey: cert
+      privateKeyKey: key
 
 # Gateway API: an HTTPRoute per host attached to Gateways you name. HTTPRoute
 # cannot strip request headers portably; see the note on the reader Ingress.

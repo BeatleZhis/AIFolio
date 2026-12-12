@@ -32,10 +32,10 @@ const layout = `{{define "base"}}<!doctype html>
 <main>{{template "content" .}}</main></body></html>{{end}}`
 
 const loginTmpl = `{{define "content"}}<h1>Вход</h1><div class="card">{{if .User}}<p>Вы вошли как {{.User.Email}}.</p><p><a class="btn" href="/dashboard">К артефактам</a></p>{{else}}
-<p>Вход доступен только сотрудникам через корпоративный аккаунт.</p>
+<p>Вход в дашборд — через аккаунт организации.</p>
 {{range .Providers}}<p><a class="btn" href="/login/{{.}}">Войти через {{label .}}</a></p>{{end}}
 {{if .DevLogin}}<p><a class="btn secondary" href="/login/dev">Локальный вход без пароля (только для разработки)</a></p>{{end}}
-{{if not .Providers}}<p class="muted">Способы входа не настроены. Токены для агентов создаёт администратор командой <code>aifolio token create</code>; новому аккаунту автоматически публикуется документ «Знакомство с AIFolio».</p>{{end}}{{end}}</div>{{end}}`
+{{if not .Providers}}<p>Вход в дашборд выключен: способ входа не настроен.</p><p class="muted">Агентам дашборд не нужен: они публикуют документы через MCP с личным токеном. Токен создаёт администратор одной командой <code>aifolio token create --email &lt;email&gt; --label &lt;имя&gt;</code> — аккаунт заведётся сам, и ему опубликуется документ «Знакомство с AIFolio». Чтобы включить вход в дашборд, настройте OIDC или LDAP.</p>{{end}}{{end}}</div>{{end}}`
 
 const listTmpl = `{{define "content"}}<h1>Мои артефакты</h1>
 {{if .Flash}}<div class="card notice">{{.Flash}}</div>{{end}}

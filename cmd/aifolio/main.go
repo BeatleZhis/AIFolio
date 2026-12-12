@@ -211,7 +211,7 @@ func tokenCmd(ctx context.Context, args []string) error {
 	}
 	action, rest := args[0], args[1:]
 	fs := flag.NewFlagSet("token "+action, flag.ExitOnError)
-	email := fs.String("email", "", "account email or id")
+	email := fs.String("email", "", "account email or id; create makes the account when it does not exist")
 	label := fs.String("label", "", "connection label")
 	id := fs.String("id", "", "connection id")
 	ttl := fs.Duration("ttl", 0, "token lifetime, e.g. 2160h")
@@ -220,9 +220,24 @@ func tokenCmd(ctx context.Context, args []string) error {
 		return errors.New("--email is required")
 	}
 	return withStore(ctx, func(a *app.App) error {
-		user, err := a.Accounts.FindUser(ctx, *email)
-		if err != nil {
-			return fmt.Errorf("no account for %s: %w", *email, err)
+		var user *domain.User
+		var err error
+		if action == "create" {
+			// Minting the first token is the bootstrap: the account is created
+			// on the spot, with the welcome document queued.
+			var created bool
+			user, created, err = a.EnsureAccount(ctx, *email, "")
+			if err != nil {
+				return err
+			}
+			if created {
+				fmt.Fprintf(os.Stderr, "created account %s\n", user.Email)
+			}
+		} else {
+			user, err = a.Accounts.FindUser(ctx, *email)
+			if err != nil {
+				return fmt.Errorf("no account for %s: %w", *email, err)
+			}
 		}
 		switch action {
 		case "create":
