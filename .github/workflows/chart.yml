@@ -41,7 +41,8 @@ jobs:
             echo "Chart.yaml says $got, the tag says $version: bump Chart.yaml (version and appVersion) for the release" >&2
             exit 1
           fi
-          repo=$(echo "$REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          # The owner names the package namespace: ghcr.io/<owner>/<chart>.
+          repo=$(echo "$REPOSITORY" | cut -d/ -f1 | tr '[:upper:]' '[:lower:]')
           echo "$GITHUB_TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
           # Helm 4 pushes archives only, never a chart directory.
           helm package "$chart" --destination "$RUNNER_TEMP" > /dev/null
@@ -51,5 +52,5 @@ jobs:
           helm push "$RUNNER_TEMP/aifolio-chart-$version.tgz" "oci://ghcr.io/$repo"
           # What a cluster will pull is what was just pushed.
           mkdir -p "$RUNNER_TEMP/pulled"
-          helm pull "oci://ghcr.io/$repo-chart" --version "$version" --destination "$RUNNER_TEMP/pulled" > /dev/null
+          helm pull "oci://ghcr.io/$repo/aifolio-chart" --version "$version" --destination "$RUNNER_TEMP/pulled" > /dev/null
           helm show chart "$RUNNER_TEMP/pulled/aifolio-chart-$version.tgz" | grep -E '^(name|version|appVersion):'
