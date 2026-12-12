@@ -5,20 +5,29 @@
 #                       and the seccomp wrapper that keeps renders offline.
 ARG GO_IMAGE=golang:1.27-bookworm
 ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian12:nonroot
+ARG DEBIAN_IMAGE=debian:bookworm-slim
 
-FROM ${GO_IMAGE} AS build
+# The build stage runs on the build machine and cross-compiles, so a
+# multi-architecture build never compiles Go under emulation.
+FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS build
 WORKDIR /src
 ENV CGO_ENABLED=0
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
+ARG TARGETOS TARGETARCH
 ARG VERSION=dev
-RUN go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/aifolio ./cmd/aifolio \
-    && go run ./tools/vendor deploy/renderer/vendor.lock.json /out/vendor \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends gcc libseccomp-dev \
-    && gcc -D_GNU_SOURCE -O2 -Wall -Wextra -Werror deploy/renderer/offline.c -lseccomp -o /out/offline \
+RUN GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/aifolio ./cmd/aifolio \
+    && go run ./tools/vendor deploy/renderer/vendor.lock.json /out/vendor
+
+# The seccomp wrapper is small enough to compile inside the target platform,
+# which keeps it a native binary of the image it ships in.
+FROM ${DEBIAN_IMAGE} AS offline
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc libc6-dev libseccomp-dev \
     && rm -rf /var/lib/apt/lists/*
+COPY deploy/renderer/offline.c /tmp/offline.c
+RUN mkdir -p /out && gcc -D_GNU_SOURCE -O2 -Wall -Wextra -Werror /tmp/offline.c -lseccomp -o /out/offline
 
 FROM ${RUNTIME_IMAGE} AS runtime
 COPY --from=build /out/aifolio /aifolio
@@ -26,10 +35,9 @@ USER 65532:65532
 EXPOSE 8080
 ENTRYPOINT ["/aifolio"]
 
-FROM debian:bookworm-slim AS renderer
+FROM ${DEBIAN_IMAGE} AS renderer
 ARG QUARTO_VERSION=1.10.20
-# The architecture comes from the image itself, so the build works with any
-# builder (TARGETARCH only exists under BuildKit). Checksums are those of the
+# The architecture comes from the image itself. Checksums are those of the
 # release's checksums.txt (quarto-1.10.20-checksums.txt), taken from the file
 # itself rather than transcribed.
 RUN apt-get update \
@@ -45,7 +53,7 @@ RUN apt-get update \
        esac \
     && echo "${checksum}  /tmp/quarto.deb" | sha256sum -c - \
     && dpkg -i /tmp/quarto.deb && rm /tmp/quarto.deb
-COPY --from=build /out/offline /usr/local/bin/offline
+COPY --from=offline /out/offline /usr/local/bin/offline
 COPY --from=build /out/aifolio /usr/local/bin/aifolio
 COPY --from=build /out/vendor /opt/vendor
 USER 65532:65532

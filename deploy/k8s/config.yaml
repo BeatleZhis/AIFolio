@@ -22,8 +22,8 @@ data:
   AIFOLIO_BUILD_RENDER_TIMEOUT: 120s
   AIFOLIO_BUILD_TOTAL_DEADLINE: 600s
   AIFOLIO_BUILD_K8S_NAMESPACE: aifolio
-  AIFOLIO_BUILD_K8S_RENDERER_IMAGE: aifolio-renderer:latest
-  AIFOLIO_BUILD_K8S_TRANSFER_IMAGE: aifolio:latest
+  AIFOLIO_BUILD_K8S_RENDERER_IMAGE: ghcr.io/beatlezhis/aifolio-renderer:latest
+  AIFOLIO_BUILD_K8S_TRANSFER_IMAGE: ghcr.io/beatlezhis/aifolio:latest
   AIFOLIO_BUILD_K8S_SERVICE_ACCOUNT: aifolio-build
   AIFOLIO_BUILD_TRANSFER_URL: http://aifolio-api:8080
   # Login: a comma-separated list of oidc and/or ldap. Keycloak is OIDC; set
