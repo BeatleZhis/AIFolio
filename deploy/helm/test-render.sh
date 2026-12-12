@@ -72,7 +72,7 @@ done
 expect "single" "$out" "image: ghcr.io/beatlezhis/aifolio-renderer:0.1.1"
 refuse "single" "$out" "image: ghcr.io/beatlezhis/aifolio:0.1.1"      # the single pod needs Quarto
 expect "single" "$out" 'args: ["serve", "--worker"]'
-refuse "single" "$out" "command:"                                     # would replace the image ENTRYPOINT
+expect "single" "$out" 'command: ["/usr/local/bin/aifolio"]'       # skips the renderer image's network-cutting ENTRYPOINT
 expect "single" "$out" 'AIFOLIO_BUILD_EXECUTOR: "local"'
 expect "single" "$out" 'AIFOLIO_META_SQLITE_PATH: "/data/aifolio.db"'
 expect "single" "$out" 'AIFOLIO_BLOB_DISK_DIR: "/data/blobs"'
@@ -80,8 +80,10 @@ expect "single" "$out" "persistentVolumeClaim:"
 expect "single" "$out" "storage: 10Gi"
 expect "single" "$out" "type: Recreate"
 expect "single" "$out" "mountPath: /data"                             # migrations see the volume too
+expect "single" "$out" "mountPath: /tmp"                              # renders unpack here; the root is read-only
 expect "single" "$out" "automountServiceAccountToken: false"
-refuse "single" "$out" "secretRef"                                    # nothing needs a secret here
+refuse "single" "$out" "secretRef:"                                   # nothing needs a secret here
+refuse "single" "$out" "secretKeyRef"                                  # least of all the bundled PostgreSQL's
 refuse "single" "$out" "AIFOLIO_BUILD_K8S_"
 expect "single" "$out" 'AIFOLIO_PUBLIC_BASE_URL: "https://aifolio.example.com"'
 expect "single" "$out" 'AIFOLIO_PUBLIC_HOSTS: "read.aifolio.example.com"'
@@ -109,6 +111,7 @@ counts "cluster" "$out" Deployment:2 Cluster:1 ExternalSecret:2 Ingress:2 HTTPRo
 refuse "cluster" "$out" "kind: PersistentVolumeClaim"
 refuse "cluster" "$out" "type: Recreate"                            # API pods roll; only the single pod has a volume to release
 expect "cluster" "$out" 'args: ["serve"]'
+refuse "cluster" "$out" "command:"                                    # the runtime image's ENTRYPOINT serves as is
 refuse "cluster" "$out" '"--worker"'
 expect "cluster" "$out" 'AIFOLIO_BUILD_EXECUTOR: "k8sjob"'
 expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_TRANSFER_IMAGE: "ghcr.io/beatlezhis/aifolio:0.1.1"'
@@ -144,6 +147,7 @@ refuses "cluster without a secret source" "the cluster mode needs TRANSFER_SECRE
 refuses "two secret sources" "not both" -f examples/cluster-minimal.yaml --set secrets.externalSecret.enabled=true
 refuses "cluster missing keys" "lacks TRANSFER_SECRET, META_POSTGRES_DSN" -f examples/cluster-minimal.yaml --set secrets.existingSecret= --set secrets.externalSecret.enabled=true
 refuses "login without a secret source" "dashboard login needs AUTH_SESSION_SECRET" --set auth.loginProviders='{oidc}'
+refuses "dev login without a session secret" "dev login creates sessions and needs AUTH_SESSION_SECRET" --set config.AIFOLIO_DEV_LOGIN_EMAIL=me@localhost
 refuses "single missing login key" "lacks OIDC_CLIENT_SECRET" -f examples/single.yaml --set secrets.externalSecret.keys='{AUTH_SESSION_SECRET}'
 refuses "no parentRefs" "httpRoute.parentRefs" --set httpRoute.enabled=true
 refuses "external database without a DSN key" "lacks META_POSTGRES_DSN" -f examples/cluster.yaml --set cluster.postgres.enabled=false

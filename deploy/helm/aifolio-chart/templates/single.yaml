@@ -5,7 +5,7 @@
 {{- $validate := include "aifolio.validate" . -}}
 {{- $s := .Values.single -}}
 {{- $image := include "aifolio.rendererImage" . -}}
-{{- $mounts := list (dict "name" "data" "mountPath" "/data") -}}
+{{- $mounts := list (dict "name" "tmp" "mountPath" "/tmp") (dict "name" "data" "mountPath" "/data") -}}
 {{- $mounts = concat $mounts ($s.extraVolumeMounts | default list) -}}
 {{- if $s.persistence.enabled }}
 apiVersion: v1
@@ -76,6 +76,11 @@ spec:
         - name: aifolio
           image: {{ $image }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # The renderer image enters through the seccomp wrapper, which denies
+          # the whole process the network. This pod listens on TCP, so it
+          # starts the binary itself; the wrapper reaches Quarto alone, as a
+          # subprocess (BUILD_WRAPPER).
+          command: ["/usr/local/bin/aifolio"]
           # The API and the build worker share the process.
           args: ["serve", "--worker"]
           {{- include "aifolio.envFrom" . | nindent 10 }}
@@ -100,6 +105,11 @@ spec:
           volumeMounts:
             {{- toYaml $mounts | nindent 12 }}
       volumes:
+        # Renders run in this process and unpack into the temporary directory;
+        # the root filesystem is read-only.
+        - name: tmp
+          emptyDir:
+            sizeLimit: 4Gi
         - name: data
           {{- if $s.persistence.enabled }}
           persistentVolumeClaim:

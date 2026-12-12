@@ -3,6 +3,9 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -518,4 +521,31 @@ func TestEndToEnd(t *testing.T) {
 			t.Fatalf("resource metadata: %d", status)
 		}
 	})
+}
+
+// A deployment that renders in-process needs no transfer secret: nothing
+// leaves the process. The HTTP transfer endpoints still refuse every token
+// when no secret is configured, including one minted over an empty key.
+func TestInProcessRenderNeedsNoTransferSecret(t *testing.T) {
+	h := newHarnessWith(t, func(c *config.Config) { c.TransferSecret = "" })
+	res, rpcErr := h.tool("publish_artifact", h.publishArgs("no-secret", "# Without a secret\n"))
+	if rpcErr != nil {
+		h.t.Fatal(rpcErr)
+	}
+	out := h.decode(res)
+	buildID := out.Build.BuildID
+
+	mac := hmac.New(sha256.New, nil) // the empty key an attacker would assume
+	mac.Write([]byte("build:" + buildID))
+	status, _, body := h.do("GET", "/internal/builds/"+buildID+"/source", hex.EncodeToString(mac.Sum(nil)), nil, nil)
+	if status != http.StatusUnauthorized {
+		h.t.Fatalf("a capability minted over an empty key: status %d, want 401: %s", status, body)
+	}
+	if got := h.settle(buildID); got.Status != domain.BuildSucceeded {
+		h.t.Fatalf("build %s: %s (%s)", buildID, got.Status, got.Error)
+	}
+	status, _, body = h.do("GET", "/d/"+out.Artifact.ArtifactID+"/", "", nil, nil)
+	if status != http.StatusOK || !strings.Contains(body, "<html") {
+		h.t.Fatalf("reader: status %d, want 200 with a page: %.200s", status, body)
+	}
 }

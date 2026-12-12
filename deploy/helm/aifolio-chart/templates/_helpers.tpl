@@ -67,7 +67,7 @@ envFrom:
 
 {{/* With the bundled cluster the connection string comes from its own secret. */}}
 {{- define "aifolio.postgresEnv" -}}
-{{- if .Values.cluster.postgres.enabled -}}
+{{- if and (eq (include "aifolio.mode" .) "cluster") .Values.cluster.postgres.enabled -}}
 env:
   - name: AIFOLIO_META_POSTGRES_DSN
     valueFrom:
@@ -126,6 +126,9 @@ affinity:
 {{- end -}}
 {{- if and .Values.auth.loginProviders (not $hasSecret) -}}
 {{- fail "secrets: dashboard login needs AUTH_SESSION_SECRET: set secrets.existingSecret or enable secrets.externalSecret" -}}
+{{- end -}}
+{{- if and (hasKey .Values.config "AIFOLIO_DEV_LOGIN_EMAIL") (not $hasSecret) -}}
+{{- fail "secrets: the dev login creates sessions and needs AUTH_SESSION_SECRET: set secrets.existingSecret or enable secrets.externalSecret" -}}
 {{- end -}}
 {{- if not $hasSecret -}}
 {{- if and (not $cluster) (not .Values.auth.loginProviders) -}}
