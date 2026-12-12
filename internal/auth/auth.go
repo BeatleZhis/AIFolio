@@ -197,6 +197,14 @@ type FormLogin interface {
 	FormLogin() bool
 }
 
+// PasswordForm marks a form-login provider that signs in with an email and a
+// password. The login page draws its form in the site's style, so the provider
+// brings no page of its own: its Begin only leads back to the login page.
+type PasswordForm interface {
+	FormLogin
+	PasswordForm() bool
+}
+
 // ---- dashboard sessions ----
 
 const (
@@ -204,6 +212,11 @@ const (
 	CSRFCookie    = "aifolio_csrf"
 	csrfLen       = 32
 )
+
+// csrfEncoded is the token's length in the cookie: the random bytes,
+// base64-encoded. Comparing the cookie with csrfLen itself never matched,
+// so every page minted a new token and broke any form opened before it.
+var csrfEncoded = base64.RawURLEncoding.EncodedLen(csrfLen)
 
 // SessionManager issues cookie sessions backed by the metadata store.
 type SessionManager struct {
@@ -300,7 +313,7 @@ func (m *SessionManager) Logout(w http.ResponseWriter, r *http.Request) {
 
 // EnsureCSRF returns the double-submit token, setting the cookie when absent.
 func (m *SessionManager) EnsureCSRF(w http.ResponseWriter, r *http.Request) string {
-	if ck, err := r.Cookie(CSRFCookie); err == nil && len(ck.Value) == csrfLen {
+	if ck, err := r.Cookie(CSRFCookie); err == nil && len(ck.Value) == csrfEncoded {
 		return ck.Value
 	}
 	t := random(csrfLen)

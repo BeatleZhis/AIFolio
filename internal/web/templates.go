@@ -24,6 +24,7 @@ code{background:var(--bg);padding:.1rem .35rem;border-radius:4px;word-break:brea
 .token{font:1rem ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--bg);border:1px dashed var(--accent);padding:.7rem;border-radius:8px;word-break:break-all}
 .muted{color:var(--muted)}.inline{display:inline}.right{margin-left:auto}.notice{border-left:3px solid var(--warn);padding:.4rem .8rem;background:var(--card)}
 form.inline{display:inline}nav.tabs a{margin-right:1rem}
+.login{max-width:26rem}.login input{width:100%}.login p:last-child{margin-bottom:0}
 `
 
 const layout = `{{define "base"}}<!doctype html>
@@ -31,11 +32,18 @@ const layout = `{{define "base"}}<!doctype html>
 <body><header><a class="brand" href="/dashboard">AIFolio</a>{{if .User}}<span class="who">{{.User.Email}}</span><form class="inline" method="post" action="/logout"><input type="hidden" name="_csrf" value="{{.CSRF}}"><button class="secondary">Выйти</button></form>{{end}}</header>
 <main>{{template "content" .}}</main></body></html>{{end}}`
 
-const loginTmpl = `{{define "content"}}<h1>Вход</h1><div class="card">{{if .User}}<p>Вы вошли как {{.User.Email}}.</p><p><a class="btn" href="/dashboard">К артефактам</a></p>{{else}}
-<p>Вход в дашборд — через аккаунт организации.</p>
-{{range .Providers}}<p><a class="btn" href="/login/{{.}}">Войти через {{label .}}</a></p>{{end}}
-{{if .DevLogin}}<p><a class="btn secondary" href="/login/dev">Локальный вход без пароля (только для разработки)</a></p>{{end}}
-{{if not .Providers}}<p>Вход в дашборд выключен: способ входа не настроен.</p><p class="muted">Агентам дашборд не нужен: они публикуют документы через MCP с личным токеном. Токен создаёт администратор одной командой <code>aifolio token create --email &lt;email&gt; --label &lt;имя&gt;</code> — аккаунт заведётся сам, и ему опубликуется документ «Знакомство с AIFolio». Вход в дашборд включается одним из способов: встроенный пароль (<code>AUTH_LOGIN_PROVIDERS=password</code>, пароль задаёт <code>aifolio user set-password</code>), OIDC или LDAP.</p>{{end}}{{end}}</div>{{end}}`
+const loginTmpl = `{{define "content"}}<h1>Вход</h1>
+{{if .Flash}}<div class="card notice" role="alert">{{.Flash}}</div>{{end}}
+{{if .User}}<div class="card"><p>Вы вошли как {{.User.Email}}.</p><p><a class="btn" href="/dashboard">К артефактам</a></p></div>{{else}}
+{{if .PasswordForm}}<div class="card login"><form method="post" action="{{.PasswordForm}}">
+<label for="email">Email</label><input id="email" name="email" type="email" autocomplete="username" required autofocus>
+<label for="password">Пароль</label><input id="password" name="password" type="password" autocomplete="current-password" required>
+<input type="hidden" name="next" value="{{.Next}}"><input type="hidden" name="_csrf" value="{{.CSRF}}">
+<p><button>Войти</button></p></form></div>{{end}}
+{{if or .Providers .DevLogin}}<div class="card login">{{if .PasswordForm}}<p class="muted">Или через аккаунт организации:</p>{{else}}<p>Вход в дашборд — через аккаунт организации.</p>{{end}}
+{{range .Providers}}<p><a class="btn{{if $.PasswordForm}} secondary{{end}}" href="/login/{{.}}">Войти через {{label .}}</a></p>{{end}}
+{{if .DevLogin}}<p><a class="btn secondary" href="/login/dev">Локальный вход без пароля (только для разработки)</a></p>{{end}}</div>{{end}}
+{{if and (not .PasswordForm) (not .Providers) (not .DevLogin)}}<div class="card login"><p>Вход в дашборд выключен: способ входа не настроен.</p><p class="muted">Агентам дашборд не нужен: они публикуют документы через MCP с личным токеном. Токен создаёт администратор одной командой <code>aifolio token create --email &lt;email&gt; --label &lt;имя&gt;</code> — аккаунт заведётся сам, и ему опубликуется документ «Знакомство с AIFolio». Вход в дашборд включается одним из способов: встроенный пароль (<code>AUTH_LOGIN_PROVIDERS=password</code>, пароль задаёт <code>aifolio user set-password</code>), OIDC или LDAP.</p></div>{{end}}{{end}}{{end}}`
 
 const listTmpl = `{{define "content"}}<h1>Мои артефакты</h1>
 {{if .Flash}}<div class="card notice">{{.Flash}}</div>{{end}}

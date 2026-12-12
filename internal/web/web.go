@@ -44,8 +44,6 @@ func New(d Deps) (*Web, error) {
 				return "SSO (OIDC)"
 			case "ldap":
 				return "LDAP"
-			case "password":
-				return "паролю"
 			default:
 				return id
 			}
@@ -90,6 +88,10 @@ func (w *Web) Register(mux *http.ServeMux) {
 			// to submit them in the user's browser.
 			if fl, ok := p.(auth.FormLogin); ok && fl.FormLogin() {
 				if err := w.d.Sessions.CheckCSRF(r); err != nil {
+					if form, ok := p.(auth.PasswordForm); ok && form.PasswordForm() {
+						w.loginPage(res, r, http.StatusForbidden, "Форма устарела. Откройте страницу входа заново.")
+						return
+					}
 					w.fail(res, r, err)
 					return
 				}
@@ -113,22 +115,26 @@ func (w *Web) Register(mux *http.ServeMux) {
 }
 
 type pageData struct {
-	DevLogin    bool
-	Title       string
-	User        *domain.User
-	CSRF        string
-	BaseURL     string
-	Providers   []string
-	Flash       string
-	Artifact    artifacts.ArtifactInfo
-	Artifacts   []artifacts.ArtifactInfo
-	Revisions   []artifacts.BuildInfo
-	Connections []connectionView
-	Token       string
-	Label       string
-	ExpiresAt   string
-	Deleted     bool
-	Message     string
+	DevLogin  bool
+	Title     string
+	User      *domain.User
+	CSRF      string
+	BaseURL   string
+	Providers []string
+	// PasswordForm names the provider whose email-and-password form the page
+	// draws itself, in the site's style.
+	PasswordForm string
+	Next         string
+	Flash        string
+	Artifact     artifacts.ArtifactInfo
+	Artifacts    []artifacts.ArtifactInfo
+	Revisions    []artifacts.BuildInfo
+	Connections  []connectionView
+	Token        string
+	Label        string
+	ExpiresAt    string
+	Deleted      bool
+	Message      string
 }
 
 type connectionView struct {
@@ -235,15 +241,29 @@ func (w *Web) home(res http.ResponseWriter, r *http.Request) {
 }
 
 func (w *Web) login(res http.ResponseWriter, r *http.Request) {
+	w.loginPage(res, r, http.StatusOK, "")
+}
+
+// loginPage draws the login page. The email-and-password form, when such a
+// provider is configured, lives here in the site's style; a refused login
+// comes back to the same page with a notice, so the form is never lost.
+func (w *Web) loginPage(res http.ResponseWriter, r *http.Request, status int, notice string) {
 	_, user, err := w.d.Sessions.Load(r)
-	data := &pageData{Title: "Вход", BaseURL: w.d.Cfg.PublicBaseURL, CSRF: w.d.Sessions.EnsureCSRF(res, r), DevLogin: w.d.DevLoginEmail != ""}
+	data := &pageData{Title: "Вход", BaseURL: w.d.Cfg.PublicBaseURL, CSRF: w.d.Sessions.EnsureCSRF(res, r),
+		DevLogin: w.d.DevLoginEmail != "", Next: sanitizeNext(r.URL.Query().Get("next")), Flash: notice}
 	for _, p := range w.d.Providers {
+		if form, ok := p.(auth.PasswordForm); ok && form.PasswordForm() {
+			if data.PasswordForm == "" {
+				data.PasswordForm, data.Next = p.CallbackPath(), sanitizeNext(r.PostFormValue("next"))
+			}
+			continue
+		}
 		data.Providers = append(data.Providers, p.Name())
 	}
 	if err == nil {
 		data.User = user
 	}
-	w.render(res, http.StatusOK, "login", data)
+	w.render(res, status, "login", data)
 }
 
 // devLogin signs in a fixed local account without a provider. It exists for
@@ -303,6 +323,11 @@ func (w *Web) finish(res http.ResponseWriter, r *http.Request, p auth.LoginProvi
 	id, next, err := p.Finish(res, r)
 	if err != nil {
 		slog.WarnContext(r.Context(), "login rejected", "provider", p.Name(), "err", err)
+		if form, ok := p.(auth.PasswordForm); ok && form.PasswordForm() {
+			// Back to the form, saying no more than the service knows.
+			w.loginPage(res, r, http.StatusUnauthorized, "Неверный email или пароль. Пять неудач подряд блокируют аккаунт на 15 минут.")
+			return
+		}
 		w.fail(res, r, domain.E(domain.KindUnauthorized, "вход не удался: %v", err))
 		return
 	}

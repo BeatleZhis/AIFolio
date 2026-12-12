@@ -41,7 +41,7 @@ Ingress и HTTPRoute выключены: сервис доступен толь�
 {{- end }}
 
 {{- if has "password" .Values.auth.loginProviders }}
-Вход в дашборд — по паролю: https://{{ .Values.hosts.app }}/login/password
+Вход в дашборд — по паролю: https://{{ .Values.hosts.app }}/login
   Пароль аккаунта задаёт администратор (без эха на экране):
     read -rs AIFOLIO_PASSWORD
     kubectl -n {{ .Release.Namespace }} exec -i deploy/{{ include "aifolio.fullname" . }}{{ if ne (include "aifolio.mode" .) "single" }}-api{{ end }} -- {{ if eq (include "aifolio.mode" .) "single" }}/usr/local/bin{{ else }}{{ end }}/aifolio user set-password --email <email> --password-stdin <<< "$AIFOLIO_PASSWORD"

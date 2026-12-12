@@ -11,9 +11,9 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"fmt"
-	"html/template"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -134,59 +134,14 @@ func (p *Provider) lockFor() time.Duration {
 	return defaultLockFor
 }
 
-// ---- login page ----
-
-type loginPage struct {
-	Action string
-	Next   string
-	CSRF   string
-}
-
-// The page is one file: inline CSS is allowed by the CSP, nothing is fetched.
-var loginTemplate = template.Must(template.New("login").Parse(`<!doctype html>
-<html lang="ru">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
-<title>Вход — AIFolio</title>
-<style>
-body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f4f5f7;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#1f2933}
-main{width:100%;max-width:22rem;padding:2rem;background:#fff;border-radius:8px;box-shadow:0 1px 3px rgba(0,0,0,.12)}
-h1{margin:0 0 1.25rem;font-size:1.375rem}
-label{display:block;margin-bottom:.25rem;font-size:.875rem;font-weight:600}
-input{display:block;width:100%;box-sizing:border-box;margin-bottom:1rem;padding:.5rem .625rem;border:1px solid #c5ccd3;border-radius:4px;font-size:1rem}
-input:focus{outline:2px solid #2563eb;outline-offset:1px}
-button{width:100%;padding:.625rem;border:0;border-radius:4px;background:#1d4ed8;color:#fff;font-size:1rem;font-weight:600;cursor:pointer}
-button:hover{background:#1e40af}
-</style>
-</head>
-<body>
-<main>
-<h1>Вход</h1>
-<form method="post" action="{{.Action}}">
-<label for="email">Email</label>
-<input id="email" name="email" type="email" autocomplete="username" required autofocus>
-<label for="password">Пароль</label>
-<input id="password" name="password" type="password" autocomplete="current-password" required>
-<input type="hidden" name="next" value="{{.Next}}">
-<input type="hidden" name="_csrf" value="{{.CSRF}}">
-<button type="submit">Войти</button>
-</form>
-</main>
-</body>
-</html>`))
-
-// Begin renders the login form with the CSRF token the web layer hands over.
+// Begin leads back to the login page, which draws the form in the site's
+// style; the return path survives the hop.
 func (p *Provider) Begin(w http.ResponseWriter, r *http.Request, next string) error {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.WriteHeader(http.StatusOK)
-	return loginTemplate.Execute(w, loginPage{Action: p.CallbackPath(), Next: safeNext(next), CSRF: r.Header.Get("X-CSRF-Token")})
+	http.Redirect(w, r, "/login?next="+url.QueryEscape(safeNext(next)), http.StatusSeeOther)
+	return nil
 }
+
+func (p *Provider) PasswordForm() bool { return true }
 
 // Finish completes the login. Whatever goes wrong, the caller gets
 // ErrLoginFailed; the reason goes to the log, never the password.

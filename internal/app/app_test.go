@@ -650,19 +650,24 @@ func TestPasswordLogin(t *testing.T) {
 	if err := h.app.Accounts.SetPassword(ctx, u.ID, hash); err != nil {
 		h.t.Fatal(err)
 	}
-	if status, _, body := h.do("GET", "/login", "", nil, nil); status != http.StatusOK || !strings.Contains(body, "/login/password") {
-		h.t.Fatalf("the login page does not offer the password login: %d", status)
+	if status, _, body := h.do("GET", "/login", "", nil, nil); status != http.StatusOK ||
+		!strings.Contains(body, "action=\"/login/password\"") || !strings.Contains(body, "name=\"email\"") || !strings.Contains(body, "name=\"password\"") {
+		h.t.Fatalf("the login page does not draw the password form: %d", status)
 	}
 	b := h.browser()
-	status, _, form := h.send(b, "GET", "/login/password", nil)
+	// The provider's own address only leads back to the page.
+	if status, head, _ := h.send(b, "GET", "/login/password?next=/d/x/", nil); status != http.StatusSeeOther || head.Get("Location") != "/login?next=%2Fd%2Fx%2F" {
+		h.t.Fatalf("GET /login/password: %d %s", status, head.Get("Location"))
+	}
+	status, _, form := h.send(b, "GET", "/login", nil)
 	csrf := hiddenValue(form, "_csrf")
-	if status != http.StatusOK || csrf == "" {
+	if status != http.StatusOK || csrf == "" || !strings.Contains(form, "class=\"card login\"") {
 		h.t.Fatalf("the form or its token is missing: %d", status)
 	}
 	// A foreign site must not be able to post this form for the user.
-	status, _, _ = h.send(b, "POST", "/login/password", url.Values{"email": {"bob@example.com"}, "password": {secret}})
-	if status != http.StatusForbidden {
-		h.t.Fatalf("without the token: %d, want 403", status)
+	status, _, body := h.send(b, "POST", "/login/password", url.Values{"email": {"bob@example.com"}, "password": {secret}})
+	if status != http.StatusForbidden || !strings.Contains(body, "Форма устарела") || !strings.Contains(body, "name=\"password\"") {
+		h.t.Fatalf("without the token: %d, want 403 on the page with the form", status)
 	}
 	login := func(email, pw string) (int, string) {
 		v := url.Values{"email": {email}, "password": {pw}, "_csrf": {csrf}}
@@ -674,6 +679,12 @@ func TestPasswordLogin(t *testing.T) {
 	}
 	if status, _ := login("bob@example.com", "wrong password"); status != http.StatusUnauthorized {
 		h.t.Fatalf("a wrong password: %d, want 401", status)
+	}
+	// A refusal comes back to the form and says nothing it should not.
+	v := url.Values{"email": {"bob@example.com"}, "password": {"wrong password"}, "_csrf": {csrf}}
+	if status, _, body := h.send(b, "POST", "/login/password", v); status != http.StatusUnauthorized ||
+		!strings.Contains(body, "Неверный email или пароль") || !strings.Contains(body, "name=\"password\"") {
+		h.t.Fatalf("a refusal must return to the form: %d", status)
 	}
 	if status, _ := login("nobody@example.com", secret); status != http.StatusUnauthorized {
 		h.t.Fatalf("an unknown account: %d, want 401", status)
@@ -690,7 +701,7 @@ func TestPasswordLogin(t *testing.T) {
 	if status != http.StatusSeeOther || loc != "/dashboard" {
 		h.t.Fatalf("after the lock expired: %d %s", status, loc)
 	}
-	status, _, body := h.send(b, "GET", "/dashboard", nil)
+	status, _, body = h.send(b, "GET", "/dashboard", nil)
 	if status != http.StatusOK || !strings.Contains(body, "bob@example.com") {
 		h.t.Fatalf("the dashboard after login: %d", status)
 	}
@@ -718,7 +729,7 @@ func TestEnsureAdmin(t *testing.T) {
 		h.t.Fatalf("the administrator's welcome document: %d %v", len(list), err)
 	}
 	b := h.browser()
-	_, _, form := h.send(b, "GET", "/login/password", nil)
+	_, _, form := h.send(b, "GET", "/login", nil)
 	csrf := hiddenValue(form, "_csrf")
 	login := func(pw string) int {
 		status, _, _ := h.send(b, "POST", "/login/password", url.Values{"email": {"admin@example.com"}, "password": {pw}, "_csrf": {csrf}})
@@ -736,5 +747,23 @@ func TestEnsureAdmin(t *testing.T) {
 	}
 	if login("second-password-2") != http.StatusSeeOther {
 		h.t.Fatal("the new password does not log in")
+	}
+}
+
+// A page rendered between loading a form and submitting it must not replace
+// the CSRF token: the form carries the old one. EnsureCSRF once minted a new
+// token on every page, which broke any form opened before another tab.
+func TestCSRFTokenSurvivesOtherPages(t *testing.T) {
+	h := newHarnessWith(t, func(c *config.Config) { c.Auth.LoginProviders = []string{"password"} })
+	b := h.browser()
+	_, _, first := h.send(b, "GET", "/login", nil)
+	token := hiddenValue(first, "_csrf")
+	_, _, second := h.send(b, "GET", "/login", nil)
+	if got := hiddenValue(second, "_csrf"); got != token {
+		h.t.Fatalf("a second page replaced the token: %q, then %q", token, got)
+	}
+	v := url.Values{"email": {"x@example.com"}, "password": {"wrong password"}, "_csrf": {token}}
+	if status, _, _ := h.send(b, "POST", "/login/password", v); status != http.StatusUnauthorized {
+		h.t.Fatalf("the form's token no longer passes: %d, want 401 (a refused login, not a refused token)", status)
 	}
 }
