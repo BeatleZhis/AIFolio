@@ -30,15 +30,17 @@ spec:
       port:
         name: http
 ---
-# The public host strips credentials at the edge: a reader request never
-# carries a session cookie or a bearer token into the application.
+# On the public host the service answers nothing but the reader, and its
+# session cookie is host-only: credentials that arrive here cannot be used.
+# Stripping them at the edge as well needs snippet directives enabled on the
+# controller (nginx.ingress.kubernetes.io/configuration-snippet:
+# more_clear_headers "Cookie" "Authorization"); ingress-nginx rejects that
+# annotation by default, so it is not part of this set.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   name: aifolio-reader
   annotations:
-    nginx.ingress.kubernetes.io/configuration-snippet: |
-      more_clear_headers "Cookie" "Authorization";
     nginx.ingress.kubernetes.io/proxy-hide-headers: "Set-Cookie"
 spec:
   ingressClassName: nginx

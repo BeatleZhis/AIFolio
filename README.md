@@ -124,7 +124,7 @@ go run ./cmd/aifolio serve --worker
 
 Сборка идёт под `linux/amd64` и `linux/arm64`; Go кросс-компилируется на машине сборки, под эмуляцией выполняются только шаги Debian. Ничего не публикуется, пока оба образа не пройдут дымовую проверку: версия в бинарнике, наличие Quarto, обёртки и ассетов, рендер пробного документа и отказ в сети у рендера.
 
-Репозиторий приватный, поэтому пакеты тоже приватные: для `docker pull` нужен вход в ghcr.io с токеном, у которого есть `read:packages`, а в кластере — `imagePullSecret`.
+Пакеты публичные: `docker pull` работает без входа в ghcr.io. В форке с приватными пакетами понадобятся токен с `read:packages` и `imagePullSecret`.
 
 Локальная сборка (нужен BuildKit):
 
@@ -137,47 +137,61 @@ docker build --target renderer -t aifolio-renderer:dev --build-arg VERSION="$(gi
 
 ### Helm-чарт
 
-Чарт публикуется в GitHub Packages как OCI-артефакт `ghcr.io/beatlezhis/aifolio-chart`; его версия равна тегу релиза, а образы по умолчанию берутся версии `appVersion`.
+Чарт публикуется в GitHub Packages как OCI-артефакт §ghcr.io/beatlezhis/aifolio-chart§; его версия равна тегу релиза, а образы по умолчанию берутся версии §appVersion§.
 
-```bash
+§§§bash
 helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
   --version 0.1.1 --namespace aifolio --create-namespace -f values.yaml
-```
+§§§
 
-Готовые наборы значений: [full.yaml](deploy/helm/examples/full.yaml) — всё включено, [minimal.yaml](deploy/helm/examples/minimal.yaml) — свои секреты, внешняя база, только Ingress.
+Топологию выбирает один переключатель §mode§, как §VMSingle§ и §VMCluster§ у Victoria Metrics. Остальное — производное от него: чарт отказывается рендерить настройки, которые режиму противоречат.
 
-| Флаг | Что создаёт | По умолчанию |
+| | §mode: single§ (по умолчанию) | §mode: cluster§ |
 |---|---|---|
-| `postgres.enabled` | кластер CloudNativePG; строка подключения берётся из его Secret `<release>-pg-app` | вкл. |
-| `secrets.externalSecret.enabled` | `ExternalSecret` → Secret `<release>-env` | вкл. |
-| `secrets.existingSecret` | вместо этого используется готовый Secret | — |
-| `ingress.enabled` | Ingress для приложения и для публичного reader'а | выкл. |
-| `httpRoute.enabled` | `HTTPRoute` для обоих хостов (Gateway API) | выкл. |
-| `httpRoute.gateway.create` | `Gateway` с двумя HTTPS-слушателями | выкл. |
-| `networkPolicy.enabled` | `NetworkPolicy` для API, worker'а и Jobs рендера | вкл. |
-| `serviceMonitor.enabled` | `ServiceMonitor` для Prometheus Operator | выкл. |
+| Поды | один: API, worker и рендер в одном процессе (§serve --worker§) | API × N, worker × M, Job'ы рендера |
+| Состояние | SQLite и файлы на одном PVC | PostgreSQL + S3 (или блобы в Postgres) |
+| Образ | renderer: бинарник + Quarto | runtime для API и worker, renderer для Job'ов |
+| Изоляция рендера | Quarto под seccomp-обёрткой §offline§ — без сети | Job + seccomp + capability-токен |
+| Отказоустойчивость | перезапуск пода | реплики, PDB, отказ узла |
+| Секреты | не нужны, пока выключен вход в дашборд | §TRANSFER_SECRET§ и ключи хранилища |
 
-**Секреты и External Secrets Operator.** Секретные значения никогда не попадают в values. Чарт либо создаёт `ExternalSecret`, который собирает Secret из одного объекта хранилища (`secrets.externalSecret.remoteKey`), либо берёт готовый Secret. Запись в `keys` — это `KEY` или `KEY=LOCAL_NAME`, она попадает в Secret как `AIFOLIO_<имя>`. Чарт отказывается рендериться, если включённой возможности не хватает ключа — например, OIDC без `OIDC_CLIENT_SECRET`. При включённом кластере PostgreSQL пароль базы в хранилище не нужен. Опционально из того же объекта собирается `imagePullSecret` — пакеты приватные.
+**Переход между режимами переносит данные из SQLite в PostgreSQL. Инструмента миграции нет:** нужно новое пространство имён и повторная публикация артефактов. Если рост ожидаем, начинайте сразу с §cluster§.
+
+Готовые наборы значений: [single.yaml](deploy/helm/examples/single.yaml) — один под с PVC, вход через IdP и оба вида входа; [cluster.yaml](deploy/helm/examples/cluster.yaml) — всё включено; [cluster-minimal.yaml](deploy/helm/examples/cluster-minimal.yaml) — внешние база и S3, свои секреты, только Ingress.
+
+| Флаг | Что создаёт | Режим |
+|---|---|---|
+| §single.persistence§ | PVC под данные | single |
+| §cluster.postgres.enabled§ | кластер CloudNativePG; строка подключения из его Secret §<release>-pg-app§ | cluster |
+| §secrets.externalSecret.enabled§ | §ExternalSecret§ → Secret §<release>-env§ | оба |
+| §secrets.existingSecret§ | вместо этого используется готовый Secret | оба |
+| §ingress.enabled§ | Ingress для приложения и для публичного reader'а | оба |
+| §httpRoute.enabled§ | §HTTPRoute§ для обоих хостов (Gateway API) | оба |
+| §httpRoute.gateway.create§ | §Gateway§ с двумя HTTPS-слушателями | оба |
+| §networkPolicy.enabled§ | §NetworkPolicy§ | оба |
+| §serviceMonitor.enabled§ | §ServiceMonitor§ для Prometheus Operator | оба |
+
+**Секреты и External Secrets Operator.** Секретные значения никогда не попадают в values. Чарт либо создаёт §ExternalSecret§, который собирает Secret из одного объекта хранилища (§secrets.externalSecret.remoteKey§), либо берёт готовый Secret. Запись в §keys§ — это §KEY§ или §KEY=LOCAL_NAME§, она попадает в Secret как §AIFOLIO_<имя>§. Чарт отказывается рендериться, если включённой возможности не хватает ключа — например, OIDC без §OIDC_CLIENT_SECRET§. По умолчанию используется API §external-secrets.io/v1§: оператор версии 2 обслуживает только его; для оператора линейки v0.x задайте §secrets.externalSecret.apiVersion: external-secrets.io/v1beta1§. Опционально из того же объекта собирается §imagePullSecret§ — для приватных форков пакета.
 
 **Вход: Ingress и HTTPRoute.** Включаются вместе или по отдельности:
 
-- `ingress.enabled` — два Ingress: приложение и reader. Для nginx на reader'е по умолчанию срезаются `Cookie` и `Authorization`; аннотации переопределяются.
-- `httpRoute.enabled` — два `HTTPRoute` с `parentRefs` на ваши Gateway. `HTTPRoute` не умеет портабельно убирать заголовки запроса, поэтому на публичном хосте полагаются на сам сервис: там отвечают только `/d/*`, `/healthz` и `/readyz`, а cookie сессии — host-only. Свои фильтры реализации — через `httpRoute.readerFilters`.
+- §ingress.enabled§ — два Ingress: приложение и reader. На reader'е сервис сам отвечает только на §/d/*§, §/healthz§ и §/readyz§, а cookie сессии host-only. Срезание §Cookie§ и §Authorization§ на краю — опция: ingress-nginx по умолчанию отклоняет §configuration-snippet§, поэтому эту аннотацию добавляют, включив snippets на контроллере.
+- §httpRoute.enabled§ — два §HTTPRoute§ с §parentRefs§ на ваши Gateway. §HTTPRoute§ не умеет портабельно убирать заголовки запроса, поэтому на публичном хосте полагаются на сам сервис. Свои фильтры реализации — через §httpRoute.readerFilters§.
 
 **Argo CD.** У приложения источник указывает на OCI-репозиторий чарта:
 
-```yaml
+§§§yaml
 source:
   repoURL: ghcr.io/beatlezhis/aifolio-chart
   chart: aifolio-chart
   targetRevision: 0.1.1
   helm:
     valueFiles: [$values/<приложение>/values.yaml]
-```
+§§§
 
-Для приватного репозитория нужны credentials репозитория с `enableOCI: true`. Миграции остаются initContainer'ом, поэтому sync не ждёт одноразовых Job.
+Миграции остаются initContainer'ом, поэтому sync не ждёт одноразовых Job.
 
-**Проверка изменений.** `deploy/helm/test-render.sh` делает lint и рендер во всех поддерживаемых сочетаниях и проверяет отказы на неверных values; `deploy/helm/validate-schemas.sh` строго проверяет рендер по схемам Kubernetes и CRD (Gateway API, CloudNativePG, ESO, Prometheus Operator). Оба запускаются в CI.
+**Проверка изменений.** §deploy/helm/test-render.sh§ делает lint и рендер обоих режимов и всех сочетаний, проверяет, что каждый документ разбирается и ни одна метка не выпала из своего блока, и что неверные values отклоняются; §deploy/helm/validate-schemas.sh§ строго проверяет рендер по схемам Kubernetes и CRD (Gateway API, CloudNativePG, ESO, Prometheus Operator). Оба запускаются в CI.
 
 ### Kustomize
 

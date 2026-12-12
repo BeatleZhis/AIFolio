@@ -1,8 +1,17 @@
 # Default values for aifolio-chart.
 #
-# The defaults are self-contained: the chart creates the PostgreSQL cluster
-# (CloudNativePG) and asks External Secrets Operator for the application
-# secrets. Turn either off when your platform already provides it.
+# Two topologies, chosen by `mode`:
+#
+#   single   The service, the worker and the renderer share one pod and one
+#            process; SQLite and the files live on one PVC. Nothing to operate,
+#            but no high availability: a restart is a brief outage.
+#   cluster  The API and the worker scale separately, renders run as isolated
+#            Jobs, state lives in PostgreSQL and S3.
+#
+# Moving from one mode to the other moves data between SQLite and PostgreSQL.
+# There is no migration tool: start a new installation and republish.
+mode: single
+
 nameOverride: ""
 fullnameOverride: ""
 
@@ -14,6 +23,8 @@ image:
   digest: ""
   pullPolicy: IfNotPresent
 
+# The single pod runs this image: the service binary plus Quarto. In cluster
+# mode it is only the render Jobs' image.
 rendererImage:
   repository: ghcr.io/beatlezhis/aifolio-renderer
   # Defaults to image.tag, then to appVersion.
@@ -21,7 +32,10 @@ rendererImage:
   digest: ""
 
 imagePullSecrets: []
-# Names of existing dockerconfigjson secrets. The GitHub Packages are private.
+# Names of existing dockerconfigjson secrets. The published images are public;
+# a private fork of the packages needs one.
+
+logLevel: info
 
 hosts:
   # The application host (API, MCP, dashboard) and the public reader host.
@@ -35,70 +49,15 @@ service:
   port: 8080
   annotations: {}
 
-# Every non-secret AIFOLIO_* setting of the service can go here; it is
-# written to the ConfigMap as is and overrides the chart's computed defaults.
+# Every non-secret AIFOLIO_* setting of the service can go here; it is written
+# to the ConfigMap as is and overrides the chart's computed defaults. Do not
+# override the storage and executor settings: the mode decides them.
 config: {}
 #  AIFOLIO_MAX_QUEUED: "20"
-#  AIFOLIO_BUILD_MAX_RUNNING: "4"
 
-storage:
-  metaDriver: postgres          # postgres | sqlite
-  blobs: s3                     # s3 | postgres | disk
-  s3:
-    endpoint: http://minio.minio.svc:9000
-    bucket: aifolio
-    region: us-east-1
-    pathStyle: true
-
-# PostgreSQL cluster (CloudNativePG). When enabled, the service takes its
-# connection string from the cluster's "<name>-app" secret, so no database
-# secret is needed in the secret store.
-postgres:
-  enabled: true
-  instances: 2
-  storage: 10Gi
-  storageClass: ""
-  database: aifolio
-  backup: {}
-  #  barmanObjectStore:
-  #    destinationPath: s3://aifolio-backups/postgres
-  #    endpointURL: http://minio.minio.svc:9000
-  #    wal:
-  #      compression: gzip
-  #  retentionPolicy: 14d
-
-# Secrets never live in values. Either External Secrets Operator writes the
-# application Secret, or you create it yourself and name it here.
-secrets:
-  existingSecret: ""
-  externalSecret:
-    enabled: true
-    apiVersion: external-secrets.io/v1beta1
-    refreshInterval: 1h
-    secretStore:
-      kind: ClusterSecretStore
-      name: vault
-    # One object in the store holds every key. Each entry is "KEY" or
-    # "KEY=LOCAL_NAME" and lands in the Secret as AIFOLIO_<name>. The chart
-    # checks that the enabled features have their keys listed here.
-    remoteKey: applications/aifolio
-    keys:
-      - TRANSFER_SECRET
-      - AUTH_SESSION_SECRET
-      - BLOB_S3_ACCESS_KEY
-      - BLOB_S3_SECRET_KEY
-      # - META_POSTGRES_DSN      # only when postgres.enabled is false
-      # - OIDC_CLIENT_SECRET     # when the oidc login is enabled
-      # - LDAP_BIND_PASSWORD     # when LDAP binds with a service account
-    # An optional dockerconfigjson pull secret built from the same store.
-    imagePullSecret:
-      enabled: false
-      remoteKey: applications/aifolio
-      property: REGISTRY_DOCKERCONFIGJSON
-
+# Dashboard login, independent of the mode: oidc, ldap.
 auth:
   sessionTTL: 720h
-  # Login methods for the dashboard: oidc, ldap.
   loginProviders: []
   adminEmails: []
   oidc:
@@ -117,26 +76,54 @@ auth:
     roleGroups: {}
     startTLS: true
 
-build:
-  # k8sjob runs every render as an isolated Job; local renders in the worker
-  # process with the renderer image and gives no isolation.
-  executor: k8sjob
-  maxRunning: 2
-  renderTimeout: 120s
-  totalDeadline: 600s
-  pollInterval: 3s
-  # Pull secrets for render Jobs.
-  imagePullSecrets: []
+# Secret values never live in values. Either External Secrets Operator writes
+# the application Secret, or you create it yourself and name it here. The
+# single mode needs a secret only for dashboard login; the cluster mode always
+# does.
+secrets:
+  existingSecret: ""
+  externalSecret:
+    enabled: false
+    # External Secrets Operator v2 serves only v1. For an operator of the
+    # v0.x line, which predates v1, set external-secrets.io/v1beta1.
+    apiVersion: external-secrets.io/v1
+    refreshInterval: 1h
+    secretStore:
+      kind: ClusterSecretStore
+      name: vault
+    # One object in the store holds every key. Each entry is "KEY" or
+    # "KEY=LOCAL_NAME" and lands in the Secret as AIFOLIO_<name>. The chart
+    # checks that the enabled features have their keys listed here.
+    remoteKey: applications/aifolio
+    keys:
+      - AUTH_SESSION_SECRET
+      # - OIDC_CLIENT_SECRET     # when the oidc login is enabled
+      # - LDAP_BIND_PASSWORD     # when LDAP binds with a service account
+      # Cluster mode adds: TRANSFER_SECRET, BLOB_S3_ACCESS_KEY,
+      # BLOB_S3_SECRET_KEY and, without the bundled PostgreSQL,
+      # META_POSTGRES_DSN.
+    # An optional dockerconfigjson pull secret built from the same store, for
+    # installations whose packages are private.
+    imagePullSecret:
+      enabled: false
+      remoteKey: applications/aifolio
+      property: REGISTRY_DOCKERCONFIGJSON
 
-api:
-  replicas: 2
-  logLevel: info
+# Mode "single": one pod, one process, one volume.
+single:
+  persistence:
+    # Without a volume everything is lost on every restart: for trying the
+    # service out only.
+    enabled: true
+    storageClass: ""
+    size: 10Gi
   annotations: {}
   podAnnotations: {}
   podLabels: {}
+  # Quarto renders in this pod: give it room for a document.
   resources:
-    requests: { cpu: 50m, memory: 64Mi }
-    limits: { cpu: "1", memory: 256Mi }
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { cpu: "2", memory: 2Gi }
   extraVolumes: []
   extraVolumeMounts: []
   nodeSelector: {}
@@ -144,26 +131,78 @@ api:
   affinity: {}
   topologySpreadConstraints: []
 
-worker:
-  replicas: 1
-  # The k8sjob executor needs only the service binary.
-  image:
-    repository: ghcr.io/beatlezhis/aifolio
-    tag: ""
-    digest: ""
-  podAnnotations: {}
-  podLabels: {}
-  resources:
-    requests: { cpu: 20m, memory: 64Mi }
-    limits: { cpu: 500m, memory: 256Mi }
-  extraVolumes: []
-  extraVolumeMounts: []
-  nodeSelector: {}
-  tolerations: []
-  affinity: {}
+# Mode "cluster": API and worker scale separately, renders run as Jobs.
+cluster:
+  api:
+    replicas: 2
+    annotations: {}
+    podAnnotations: {}
+    podLabels: {}
+    resources:
+      requests: { cpu: 50m, memory: 64Mi }
+      limits: { cpu: "1", memory: 256Mi }
+    extraVolumes: []
+    extraVolumeMounts: []
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+    topologySpreadConstraints: []
 
-rbac:
-  create: true
+  worker:
+    replicas: 1
+    podAnnotations: {}
+    podLabels: {}
+    resources:
+      requests: { cpu: 20m, memory: 64Mi }
+      limits: { cpu: 500m, memory: 256Mi }
+    extraVolumes: []
+    extraVolumeMounts: []
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+
+  # PostgreSQL cluster (CloudNativePG). When enabled, the service takes its
+  # connection string from the cluster's "<name>-app" secret, so no database
+  # secret is needed in the secret store. Disable it when the platform
+  # already provides PostgreSQL.
+  postgres:
+    enabled: true
+    instances: 2
+    storage: 10Gi
+    storageClass: ""
+    database: aifolio
+    backup: {}
+    #  barmanObjectStore:
+    #    destinationPath: s3://aifolio-backups/postgres
+    #    endpointURL: http://minio.minio.svc:9000
+    #    wal:
+    #      compression: gzip
+    #  retentionPolicy: 14d
+
+  # Artifact bodies. "postgres" keeps everything in one database.
+  storage:
+    blobs: s3                  # s3 | postgres
+    s3:
+      endpoint: http://minio.minio.svc:9000
+      bucket: aifolio
+      region: us-east-1
+      pathStyle: true
+
+  # Render Jobs. Pull secrets for them, and the account they run as.
+  build:
+    maxRunning: 2
+    renderTimeout: 120s
+    totalDeadline: 600s
+    pollInterval: 3s
+    serviceAccount: ""
+    imagePullSecrets: []
+
+  rbac:
+    create: true
+
+  podDisruptionBudget:
+    create: true
+    minAvailable: 1
 
 podSecurityContext:
   runAsNonRoot: true
@@ -181,39 +220,40 @@ securityContext:
   seccompProfile:
     type: RuntimeDefault
 
-podDisruptionBudget:
-  create: true
-  minAvailable: 1
-
 networkPolicy:
   enabled: true
   # Namespace of the ingress controller allowed to reach the application.
   ingressNamespace: ingress-nginx
   # Namespace of the Gateway allowed to reach both hosts (httpRoute.enabled).
   gatewayNamespace: ""
-  # Namespace of an in-cluster S3 service the service may write to.
+  # Cluster mode: namespace and port of an in-cluster S3 service the API
+  # writes to.
   s3Namespace: minio
+  s3Port: 9000
   extraIngress: []
   extraEgress: []
 
 # Kubernetes Ingress: one object for the application host, one for the
-# reader host. The reader object strips credentials at the edge.
+# reader host.
 ingress:
   enabled: false
   className: nginx
   annotations: {}
   reader:
+    # On the reader host the service answers nothing but the reader and its
+    # session cookie is host-only, so credentials that arrive here cannot be
+    # used. To also strip them at the edge, enable snippet directives on the
+    # controller and add nginx.ingress.kubernetes.io/configuration-snippet:
+    # more_clear_headers "Cookie" "Authorization";  ingress-nginx rejects
+    # that annotation by default.
     annotations:
-      nginx.ingress.kubernetes.io/configuration-snippet: |
-        more_clear_headers "Cookie" "Authorization";
       nginx.ingress.kubernetes.io/proxy-hide-headers: "Set-Cookie"
   tls: []
   #  - secretName: aifolio-tls
   #    hosts: [aifolio.example.com, read.aifolio.example.com]
 
 # Gateway API: an HTTPRoute per host attached to Gateways you name. HTTPRoute
-# cannot strip request headers portably; on the reader host the service itself
-# answers nothing but the reader, and session cookies are host-only.
+# cannot strip request headers portably; see the note on the reader Ingress.
 httpRoute:
   enabled: false
   apiVersion: gateway.networking.k8s.io/v1

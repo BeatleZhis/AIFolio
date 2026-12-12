@@ -1,23 +1,25 @@
-# Минимальный рабочий набор: секреты приходят из созданного вами Secret,
-# база и объектное хранилище уже есть, вход через Ingress.
+# Mode "cluster" on an existing platform: PostgreSQL and S3 are already
+# there, secrets come from a Secret you create yourself, and the service is
+# reached through an Ingress.
 #
 #   kubectl -n aifolio create secret generic aifolio-env --from-env-file=env
 #   helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
-#     --version 0.1.1 --namespace aifolio --create-namespace -f minimal.yaml
+#     --version 0.1.1 --namespace aifolio --create-namespace -f cluster-minimal.yaml
 #
-# В Secret должно быть как минимум:
+# The Secret must hold at least:
 #   AIFOLIO_META_POSTGRES_DSN, AIFOLIO_BLOB_S3_ACCESS_KEY, AIFOLIO_BLOB_S3_SECRET_KEY,
 #   AIFOLIO_TRANSFER_SECRET
+mode: cluster
+
 hosts:
   app: aifolio.example.com
   reader: read.aifolio.example.com
 
-postgres:
-  enabled: false
+cluster:
+  postgres:
+    enabled: false
 
 secrets:
-  externalSecret:
-    enabled: false
   existingSecret: aifolio-env
 
 ingress:

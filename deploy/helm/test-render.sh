@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Renders the chart in the supported combinations and checks what each one
-# must and must not contain. Run before publishing anything.
+# Renders the chart in its two modes and the supported combinations, and
+# checks what each one must and must not contain. Run before publishing.
 set -euo pipefail
 cd "$(dirname "$0")"
 chart=aifolio-chart
@@ -8,6 +8,26 @@ pass=0
 fail=0
 
 render() { helm template aifolio "$chart" --namespace aifolio "$@"; }
+
+# rendered <helm args...>: render and check the shape of every document.
+rendered() {
+  local out problems
+  out=$(render "$@")
+  # A label that slipped out of its labels block would land under metadata.
+  problems=$(grep -nE '^  app\.kubernetes\.io/(component|name|instance|part-of|version):' <<<"$out" || true)
+  if [ -n "$problems" ]; then
+    fail=$((fail + 1)); echo "FAIL: $* — label outside its labels block:" >&2; echo "$problems" | head -3 >&2
+  else
+    pass=$((pass + 1))
+  fi
+  if ruby -ryaml -e 'YAML.load_stream(STDIN.read)' <<<"$out" > /dev/null 2>&1; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1)); echo "FAIL: $* — rendered YAML does not parse" >&2
+  fi
+  printf '%s\n' "$out"
+}
+
 expect() {
   if grep -qF -- "$3" <<<"$2"; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: $1 — missing: $3" >&2; fi
 }
@@ -22,13 +42,9 @@ count() {
 }
 # counts <description> <haystack> <Kind:count ...>
 counts() {
-  local desc=$1 out=$2 spec kind want
+  local desc=$1 out=$2 spec
   shift 2
-  for spec in "$@"; do
-    kind=${spec%:*}
-    want=${spec#*:}
-    count "$desc" "$out" "$want" "$kind"
-  done
+  for spec in "$@"; do count "$desc" "$out" "${spec#*:}" "${spec%:*}"; done
 }
 # refuses <description> <message fragment> <helm args...>
 refuses() {
@@ -45,65 +61,92 @@ refuses() {
 
 echo "== lint =="
 helm lint "$chart"
-helm lint "$chart" -f examples/full.yaml
-helm lint "$chart" -f examples/minimal.yaml
+for f in examples/*.yaml; do helm lint "$chart" -f "$f"; done
 
-echo "== defaults: self-contained, no edge =="
-out=$(render)
-counts "defaults" "$out" Cluster:1 ConfigMap:1 ExternalSecret:1 Deployment:2 NetworkPolicy:3 \
-  PodDisruptionBudget:1 Role:1 RoleBinding:1 Service:1 ServiceAccount:2
-for kind in Ingress HTTPRoute Gateway ServiceMonitor; do refuse "defaults" "$out" "kind: $kind"; done
-expect "defaults" "$out" "image: ghcr.io/beatlezhis/aifolio:0.1.1"
-expect "defaults" "$out" 'AIFOLIO_BUILD_K8S_RENDERER_IMAGE: "ghcr.io/beatlezhis/aifolio-renderer:0.1.1"'
-expect "defaults" "$out" "secretKey: AIFOLIO_TRANSFER_SECRET"
-expect "defaults" "$out" 'property: "TRANSFER_SECRET"'
-expect "defaults" "$out" "name: vault"
-expect "defaults" "$out" 'key: "applications/aifolio"'
-expect "defaults" "$out" "name: aifolio-pg-app"          # the DSN comes from the cluster's own secret
-expect "defaults" "$out" "http://aifolio-api.aifolio.svc:8080"
-expect "defaults" "$out" 'AIFOLIO_BUILD_K8S_SERVICE_ACCOUNT: "aifolio-build"'
-expect "defaults" "$out" 'AIFOLIO_PUBLIC_BASE_URL: "https://aifolio.example.com"'
-expect "defaults" "$out" 'AIFOLIO_PUBLIC_HOSTS: "read.aifolio.example.com"'
-expect "defaults" "$out" 'command: ["migrate"]'
-expect "defaults" "$out" "automountServiceAccountToken: false"
-refuse "defaults" "$out" "TRANSFER_SECRET: "           # no secret value is ever rendered
+echo "== single (default): one pod, one volume, no secrets needed =="
+out=$(rendered)
+counts "single" "$out" Deployment:1 PersistentVolumeClaim:1 Service:1 ConfigMap:1 NetworkPolicy:1
+for kind in ExternalSecret Cluster Role RoleBinding ServiceAccount Ingress HTTPRoute Gateway PodDisruptionBudget ServiceMonitor; do
+  refuse "single" "$out" "kind: $kind"
+done
+expect "single" "$out" "image: ghcr.io/beatlezhis/aifolio-renderer:0.1.1"
+refuse "single" "$out" "image: ghcr.io/beatlezhis/aifolio:0.1.1"      # the single pod needs Quarto
+expect "single" "$out" 'args: ["serve", "--worker"]'
+refuse "single" "$out" "command:"                                     # would replace the image ENTRYPOINT
+expect "single" "$out" 'AIFOLIO_BUILD_EXECUTOR: "local"'
+expect "single" "$out" 'AIFOLIO_META_SQLITE_PATH: "/data/aifolio.db"'
+expect "single" "$out" 'AIFOLIO_BLOB_DISK_DIR: "/data/blobs"'
+expect "single" "$out" "persistentVolumeClaim:"
+expect "single" "$out" "storage: 10Gi"
+expect "single" "$out" "type: Recreate"
+expect "single" "$out" "mountPath: /data"                             # migrations see the volume too
+expect "single" "$out" "automountServiceAccountToken: false"
+refuse "single" "$out" "secretRef"                                    # nothing needs a secret here
+refuse "single" "$out" "AIFOLIO_BUILD_K8S_"
+expect "single" "$out" 'AIFOLIO_PUBLIC_BASE_URL: "https://aifolio.example.com"'
+expect "single" "$out" 'AIFOLIO_PUBLIC_HOSTS: "read.aifolio.example.com"'
 
-echo "== full: PostgreSQL, ESO, Ingress, Gateway API =="
-out=$(render -f examples/full.yaml)
-counts "full" "$out" Cluster:1 ExternalSecret:2 Ingress:2 HTTPRoute:2 Gateway:1 ServiceMonitor:1 Deployment:2
-expect "full" "$out" "secretKey: AIFOLIO_OIDC_CLIENT_SECRET"
-expect "full" "$out" "type: kubernetes.io/dockerconfigjson"
-expect "full" "$out" "imagePullSecrets:"
-expect "full" "$out" 'AIFOLIO_AUTH_LOGIN_PROVIDERS: "oidc"'
-expect "full" "$out" "more_clear_headers"
-expect "full" "$out" "- name: edge"
-expect "full" "$out" "certificateRefs:"
-expect "full" "$out" "retentionPolicy: 14d"
-expect "full" "$out" "hostnames:"
-expect "full" "$out" "read.aifolio.example.com"
+echo "== single with operators: PVC class, ESO, OIDC, Ingress, HTTPRoute =="
+out=$(rendered -f examples/single.yaml)
+counts "single+operators" "$out" Deployment:1 PersistentVolumeClaim:1 ExternalSecret:1 Ingress:2 HTTPRoute:2 ServiceMonitor:1
+count "single+operators" "$out" 0 Cluster
+expect "single+operators" "$out" 'storageClassName: "longhorn"'
+expect "single+operators" "$out" "secretKey: AIFOLIO_OIDC_CLIENT_SECRET"
+expect "single+operators" "$out" 'AIFOLIO_AUTH_LOGIN_PROVIDERS: "oidc"'
+expect "single+operators" "$out" "secretRef"
+expect "single+operators" "$out" "- name: edge"
+refuse "single+operators" "$out" "configuration-snippet"           # rejected by ingress-nginx unless snippets are enabled
 
-echo "== minimal: existing Secret, external database, Ingress only =="
-out=$(render -f examples/minimal.yaml)
-for kind in ExternalSecret Cluster HTTPRoute Gateway; do refuse "minimal" "$out" "kind: $kind"; done
-count "minimal" "$out" 2 Ingress
-expect "minimal" "$out" "name: aifolio-env"
-refuse "minimal" "$out" "aifolio-pg-app"
+echo "== single without persistence: a warning shape, not a PVC =="
+out=$(rendered --set single.persistence.enabled=false)
+count "single ephemeral" "$out" 0 PersistentVolumeClaim
+expect "single ephemeral" "$out" "sizeLimit: 10Gi"
+
+echo "== cluster full: PostgreSQL, ESO, Ingress, Gateway API =="
+out=$(rendered -f examples/cluster.yaml)
+counts "cluster" "$out" Deployment:2 Cluster:1 ExternalSecret:2 Ingress:2 HTTPRoute:2 Gateway:1 ServiceMonitor:1 \
+  NetworkPolicy:3 Role:1 RoleBinding:1 ServiceAccount:2 PodDisruptionBudget:1 Service:1
+refuse "cluster" "$out" "kind: PersistentVolumeClaim"
+refuse "cluster" "$out" "type: Recreate"                            # API pods roll; only the single pod has a volume to release
+expect "cluster" "$out" 'args: ["serve"]'
+refuse "cluster" "$out" '"--worker"'
+expect "cluster" "$out" 'AIFOLIO_BUILD_EXECUTOR: "k8sjob"'
+expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_TRANSFER_IMAGE: "ghcr.io/beatlezhis/aifolio:0.1.1"'
+expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_RENDERER_IMAGE: "ghcr.io/beatlezhis/aifolio-renderer:0.1.1"'
+expect "cluster" "$out" "http://aifolio-api.aifolio.svc:8080"
+expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_SERVICE_ACCOUNT: "aifolio-build"'
+expect "cluster" "$out" "name: aifolio-pg-app"                       # the DSN comes from the cluster's own secret
+refuse "cluster" "$out" "AIFOLIO_META_POSTGRES_DSN:"                 # ...and is never rendered as text
+expect "cluster" "$out" "secretKey: AIFOLIO_TRANSFER_SECRET"
+expect "cluster" "$out" 'type: kubernetes.io/dockerconfigjson'
+expect "cluster" "$out" "certificateRefs:"
+expect "cluster" "$out" "retentionPolicy: 14d"
+
+echo "== cluster minimal: existing Secret, external database, Ingress only =="
+out=$(rendered -f examples/cluster-minimal.yaml)
+for kind in ExternalSecret Cluster HTTPRoute Gateway PersistentVolumeClaim; do refuse "cluster minimal" "$out" "kind: $kind"; done
+count "cluster minimal" "$out" 2 Ingress
+expect "cluster minimal" "$out" "name: aifolio-env"
+refuse "cluster minimal" "$out" "aifolio-pg-app"
 
 echo "== overrides: digest pin, other namespace, values.config =="
-out=$(render -f examples/minimal.yaml --set image.digest=sha256:abc --set config.AIFOLIO_MAX_QUEUED=7)
+out=$(rendered -f examples/cluster-minimal.yaml --set image.digest=sha256:abc --set config.AIFOLIO_MAX_QUEUED=7)
 expect "overrides" "$out" "ghcr.io/beatlezhis/aifolio@sha256:abc"
+refuse "overrides" "$out" "ghcr.io/beatlezhis/aifolio:aifolio"
 expect "overrides" "$out" 'AIFOLIO_MAX_QUEUED: "7"'
-out=$(render -f examples/minimal.yaml --namespace prod)
+out=$(rendered -f examples/cluster-minimal.yaml --namespace prod)
 expect "overrides" "$out" "http://aifolio-api.prod.svc:8080"
 expect "overrides" "$out" 'AIFOLIO_BUILD_K8S_NAMESPACE: "prod"'
 
 echo "== refusals =="
-refuses "no secret source" "secrets: set secrets.existingSecret" -f examples/minimal.yaml --set secrets.existingSecret=
-refuses "two secret sources" "not both" -f examples/minimal.yaml --set secrets.externalSecret.enabled=true
-refuses "missing keys" "lacks OIDC_CLIENT_SECRET" --set auth.loginProviders='{oidc}'
+refuses "unknown mode" "mode must be single or cluster" --set mode=medium
+refuses "cluster without a secret source" "the cluster mode needs TRANSFER_SECRET" -f examples/cluster-minimal.yaml --set secrets.existingSecret=
+refuses "two secret sources" "not both" -f examples/cluster-minimal.yaml --set secrets.externalSecret.enabled=true
+refuses "cluster missing keys" "lacks TRANSFER_SECRET, META_POSTGRES_DSN" -f examples/cluster-minimal.yaml --set secrets.existingSecret= --set secrets.externalSecret.enabled=true
+refuses "login without a secret source" "dashboard login needs AUTH_SESSION_SECRET" --set auth.loginProviders='{oidc}'
+refuses "single missing login key" "lacks OIDC_CLIENT_SECRET" -f examples/single.yaml --set secrets.externalSecret.keys='{AUTH_SESSION_SECRET}'
 refuses "no parentRefs" "httpRoute.parentRefs" --set httpRoute.enabled=true
-refuses "external database without a DSN key" "lacks META_POSTGRES_DSN" --set postgres.enabled=false
-refuses "unknown executor" "build.executor must be" --set build.executor=magic
+refuses "external database without a DSN key" "lacks META_POSTGRES_DSN" -f examples/cluster.yaml --set cluster.postgres.enabled=false
 
 echo
 echo "passed: $pass, failed: $fail"

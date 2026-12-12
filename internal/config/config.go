@@ -56,9 +56,11 @@ type S3Config struct {
 }
 
 type BuildConfig struct {
-	Executor      string // local | k8sjob
-	QuartoBin     string
-	VendorDir     string
+	Executor  string // local | k8sjob
+	QuartoBin string
+	VendorDir string
+	// Wrapper is looked up on PATH and run in front of Quarto when present.
+	Wrapper       string
 	MaxRunning    int
 	RenderTimeout time.Duration
 	// TotalDeadline bounds a running build before the worker gives up on it.
@@ -237,6 +239,7 @@ func Load() (*Config, error) {
 		Executor:      str("BUILD_EXECUTOR", "local"),
 		QuartoBin:     str("BUILD_QUARTO_BIN", "quarto"),
 		VendorDir:     str("BUILD_VENDOR_DIR", ""),
+		Wrapper:       str("BUILD_WRAPPER", "offline"),
 		MaxRunning:    int(p.integer("BUILD_MAX_RUNNING", 2)),
 		RenderTimeout: p.duration("BUILD_RENDER_TIMEOUT", 120*time.Second),
 		TotalDeadline: p.duration("BUILD_TOTAL_DEADLINE", 600*time.Second),

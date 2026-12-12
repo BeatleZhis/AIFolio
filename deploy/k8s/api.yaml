@@ -28,7 +28,7 @@ spec:
         # several replicas may run them at once.
         - name: migrate
           image: aifolio:latest
-          command: ["migrate"]
+          args: ["migrate"]
           envFrom:
             - configMapRef:
                 name: aifolio-config
@@ -42,7 +42,7 @@ spec:
       containers:
         - name: api
           image: aifolio:latest
-          command: ["serve"]
+          args: ["serve"]
           envFrom:
             - configMapRef:
                 name: aifolio-config

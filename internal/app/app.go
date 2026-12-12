@@ -199,7 +199,7 @@ func (a *App) Worker() (*worker.Worker, error) {
 	default:
 		// In-process renders: development and tests only, the host is not isolated from the renderer.
 		exec = &build.Local{Transfer: a.Svc.InProcessTransfer(), Options: render.Options{QuartoBin: cfg.Build.QuartoBin,
-			VendorDir: cfg.Build.VendorDir, Timeout: cfg.Build.RenderTimeout, MaxHTML: cfg.Limits.MaxHTMLBytes}}
+			VendorDir: cfg.Build.VendorDir, Wrapper: cfg.Build.Wrapper, Timeout: cfg.Build.RenderTimeout, MaxHTML: cfg.Limits.MaxHTMLBytes}}
 	}
 	return worker.New(worker.Deps{Svc: a.Svc, Store: a.Store, Executor: exec, MaxRunning: cfg.Build.MaxRunning, PollInterval: cfg.Build.PollInterval,
 		TotalDeadline: cfg.Build.TotalDeadline, StagingTTL: cfg.Build.StagingTTL, Log: slog.Default().With("component", "worker")}), nil

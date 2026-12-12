@@ -1,4 +1,4 @@
-{{- if .Values.rbac.create }}
+{{- if and (eq (include "aifolio.mode" .) "cluster") .Values.cluster.rbac.create }}
 {{- /* Only the worker may create Jobs; render Jobs run as the build account and
        never receive a token for it. */ -}}
 apiVersion: v1

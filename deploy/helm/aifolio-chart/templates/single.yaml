@@ -1,0 +1,116 @@
+{{- if eq (include "aifolio.mode" .) "single" }}
+{{- /* One pod does everything. It is the API as far as the Service, the
+       policies and the monitors are concerned, hence the "api" component. */ -}}
+{{- $fullname := include "aifolio.fullname" . -}}
+{{- $validate := include "aifolio.validate" . -}}
+{{- $s := .Values.single -}}
+{{- $image := include "aifolio.rendererImage" . -}}
+{{- $mounts := list (dict "name" "data" "mountPath" "/data") -}}
+{{- $mounts = concat $mounts ($s.extraVolumeMounts | default list) -}}
+{{- if $s.persistence.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $fullname }}-data
+  labels:
+    {{- include "aifolio.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  {{- with $s.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: {{ $s.persistence.size }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "aifolio.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+  {{- with $s.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  # One pod holds the volume and serves every request.
+  replicas: 1
+  # A replacement may only start once the old pod released the volume.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "aifolio.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: api
+  template:
+    metadata:
+      labels:
+        {{- include "aifolio.labels" . | nindent 8 }}
+        app.kubernetes.io/component: api
+        {{- with $s.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        # A settings change rolls the pod instead of leaving it stale.
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with $s.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      # The single pod needs no Kubernetes access: renders happen in-process.
+      automountServiceAccountToken: false
+      {{- with (include "aifolio.imagePullSecrets" .) }}
+      imagePullSecrets:
+        {{- . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      initContainers:
+        {{- include "aifolio.migrate" (dict "root" $ "image" $image "mounts" ($mounts | toYaml)) | nindent 8 }}
+      containers:
+        - name: aifolio
+          image: {{ $image }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # The API and the build worker share the process.
+          args: ["serve", "--worker"]
+          {{- include "aifolio.envFrom" . | nindent 10 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml $s.resources | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.port }}
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+          volumeMounts:
+            {{- toYaml $mounts | nindent 12 }}
+      volumes:
+        - name: data
+          {{- if $s.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ $fullname }}-data
+          {{- else }}
+          # No volume: everything is lost with the pod. For trying it out.
+          emptyDir:
+            sizeLimit: {{ $s.persistence.size }}
+          {{- end }}
+        {{- with $s.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- include "aifolio.scheduling" $s | nindent 6 }}
+{{- end }}

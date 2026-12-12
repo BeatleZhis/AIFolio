@@ -24,6 +24,13 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/part-of: aifolio
 {{- end -}}
 
+{{/* The topology. Everything else derives from it. */}}
+{{- define "aifolio.mode" -}}
+{{- $m := .Values.mode | default "single" -}}
+{{- if not (has $m (list "single" "cluster")) -}}{{- fail (printf "mode must be single or cluster, got %q" $m) -}}{{- end -}}
+{{- $m -}}
+{{- end -}}
+
 {{- define "aifolio.tag" -}}{{ default .Chart.AppVersion .Values.image.tag }}{{- end -}}
 
 {{- define "aifolio.runtimeImage" -}}
@@ -38,30 +45,29 @@ app.kubernetes.io/part-of: aifolio
 {{- end -}}
 {{- end -}}
 
-{{/* The worker needs Quarto only when it renders in its own process. */}}
-{{- define "aifolio.workerImage" -}}
-{{- if eq .Values.build.executor "local" -}}{{ include "aifolio.rendererImage" . -}}
-{{- else if .Values.worker.image.digest -}}{{ printf "%s@%s" .Values.worker.image.repository .Values.worker.image.digest }}
-{{- else -}}{{ printf "%s:%s" .Values.worker.image.repository (default (include "aifolio.tag" .) .Values.worker.image.tag) }}
-{{- end -}}
-{{- end -}}
-
 {{- define "aifolio.envSecretName" -}}{{ include "aifolio.fullname" . }}-env{{- end -}}
 {{- define "aifolio.pullSecretName" -}}{{ include "aifolio.fullname" . }}-pull{{- end -}}
-{{- define "aifolio.buildServiceAccount" -}}{{ default (printf "%s-build" (include "aifolio.fullname" .)) .Values.build.serviceAccount }}{{- end -}}
+{{- define "aifolio.buildServiceAccount" -}}{{ default (printf "%s-build" (include "aifolio.fullname" .)) .Values.cluster.build.serviceAccount }}{{- end -}}
 
-{{/* Every deployment reads the same ConfigMap and Secret. */}}
+{{/* Is any source of the application Secret configured? */}}
+{{- define "aifolio.hasSecret" -}}
+{{- if or .Values.secrets.externalSecret.enabled .Values.secrets.existingSecret -}}true{{- end -}}
+{{- end -}}
+
+{{/* Every pod reads the same ConfigMap and, when one is configured, Secret. */}}
 {{- define "aifolio.envFrom" -}}
 envFrom:
   - configMapRef:
       name: {{ include "aifolio.fullname" . }}-config
+  {{- if eq (include "aifolio.hasSecret" .) "true" }}
   - secretRef:
       name: {{ .Values.secrets.existingSecret | default (include "aifolio.envSecretName" .) }}
+  {{- end }}
 {{- end -}}
 
 {{/* With the bundled cluster the connection string comes from its own secret. */}}
 {{- define "aifolio.postgresEnv" -}}
-{{- if .Values.postgres.enabled -}}
+{{- if .Values.cluster.postgres.enabled -}}
 env:
   - name: AIFOLIO_META_POSTGRES_DSN
     valueFrom:
@@ -87,19 +93,50 @@ env:
 {{- end -}}
 {{- define "aifolio.secretProperty" -}}{{ first (splitList "=" .item) }}{{- end -}}
 
+{{/* Node placement shared by every workload; . is its values subtree. */}}
+{{- define "aifolio.scheduling" -}}
+{{- with .topologySpreadConstraints }}
+topologySpreadConstraints:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .nodeSelector }}
+nodeSelector:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .tolerations }}
+tolerations:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .affinity }}
+affinity:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end -}}
+
 {{/* Refuses configurations that cannot start, naming what is missing. */}}
 {{- define "aifolio.validate" -}}
+{{- $cluster := eq (include "aifolio.mode" .) "cluster" -}}
 {{- $es := .Values.secrets.externalSecret -}}
-{{- if and (not $es.enabled) (not .Values.secrets.existingSecret) -}}
-{{- fail "secrets: set secrets.existingSecret or enable secrets.externalSecret; secret values never belong in values.yaml" -}}
-{{- end -}}
 {{- if and $es.enabled .Values.secrets.existingSecret -}}
 {{- fail "secrets: use either secrets.externalSecret or secrets.existingSecret, not both" -}}
 {{- end -}}
-{{- $need := list "TRANSFER_SECRET" -}}
+{{- $hasSecret := eq (include "aifolio.hasSecret" .) "true" -}}
+{{- if and $cluster (not $hasSecret) -}}
+{{- fail "secrets: the cluster mode needs TRANSFER_SECRET and the storage keys: set secrets.existingSecret or enable secrets.externalSecret" -}}
+{{- end -}}
+{{- if and .Values.auth.loginProviders (not $hasSecret) -}}
+{{- fail "secrets: dashboard login needs AUTH_SESSION_SECRET: set secrets.existingSecret or enable secrets.externalSecret" -}}
+{{- end -}}
+{{- if not $hasSecret -}}
+{{- if and (not $cluster) (not .Values.auth.loginProviders) -}}
+{{- /* Nothing needs a secret: a single pod without dashboard login. */ -}}
+{{- end -}}
+{{- end -}}
+{{- $need := list -}}
+{{- if $cluster -}}{{ $need = append $need "TRANSFER_SECRET" -}}{{- end -}}
 {{- if .Values.auth.loginProviders -}}{{ $need = append $need "AUTH_SESSION_SECRET" -}}{{- end -}}
-{{- if and (eq .Values.storage.metaDriver "postgres") (not .Values.postgres.enabled) -}}{{ $need = append $need "META_POSTGRES_DSN" -}}{{- end -}}
-{{- if eq .Values.storage.blobs "s3" -}}
+{{- if and $cluster (not .Values.cluster.postgres.enabled) -}}{{ $need = append $need "META_POSTGRES_DSN" -}}{{- end -}}
+{{- if and $cluster (eq .Values.cluster.storage.blobs "s3") -}}
 {{- $need = append $need "BLOB_S3_ACCESS_KEY" -}}
 {{- $need = append $need "BLOB_S3_SECRET_KEY" -}}
 {{- end -}}
@@ -115,7 +152,27 @@ env:
 {{- if and .Values.httpRoute.enabled (not .Values.httpRoute.parentRefs) -}}
 {{- fail "httpRoute.enabled: httpRoute.parentRefs must name the Gateway(s) that own the hostnames" -}}
 {{- end -}}
-{{- if not (has .Values.build.executor (list "k8sjob" "local")) -}}
-{{- fail "build.executor must be k8sjob or local" -}}
 {{- end -}}
+
+{{/* The migration init container. . is a dict with root, image and mounts
+       (a YAML list of volume mounts, or empty). Migrations are idempotent and
+       serialized by an advisory lock, so several replicas may run them at
+       once; a Job would make Argo CD wait for a finished object on every
+       sync. */}}
+{{- define "aifolio.migrate" -}}
+- name: migrate
+  image: {{ .image }}
+  imagePullPolicy: {{ .root.Values.image.pullPolicy }}
+  args: ["migrate"]
+  {{- include "aifolio.envFrom" .root | nindent 2 }}
+  {{- include "aifolio.postgresEnv" .root | nindent 2 }}
+  securityContext:
+    {{- toYaml .root.Values.securityContext | nindent 4 }}
+  resources:
+    requests: { cpu: 10m, memory: 32Mi }
+    limits: { cpu: 500m, memory: 128Mi }
+  {{- with .mounts }}
+  volumeMounts:
+    {{- . | nindent 4 }}
+  {{- end }}
 {{- end -}}

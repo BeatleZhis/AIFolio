@@ -23,6 +23,10 @@ type Options struct {
 	VendorDir string
 	Timeout   time.Duration
 	MaxHTML   int64
+	// Wrapper, when it is on PATH, runs Quarto under a system-call filter that
+	// denies it the network. The renderer image ships it as "offline"; where it
+	// is absent, for example on a developer's machine, Quarto runs as is.
+	Wrapper string
 }
 
 // ErrNotRegular marks a result file that is missing, a symlink or empty.
@@ -64,7 +68,14 @@ func Run(ctx context.Context, work string, source []byte, o Options) ([]byte, er
 	ctx, cancel := context.WithTimeout(ctx, o.Timeout)
 	defer cancel()
 	// No execution: Python and R cells never run, resources are embedded.
-	cmd := exec.CommandContext(ctx, o.QuartoBin, "render", EntryName, "--to", "html", "--no-execute", "--embed-resources", "--output", "index.html")
+	argv := []string{o.QuartoBin, "render", EntryName, "--to", "html", "--no-execute", "--embed-resources", "--output", "index.html"}
+	// The wrapper closes the network for Quarto before handing over to it.
+	if o.Wrapper != "" {
+		if _, err := exec.LookPath(o.Wrapper); err == nil {
+			argv = append([]string{o.Wrapper}, argv...)
+		}
+	}
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = src
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=/tmp", "LANG=C.UTF-8",

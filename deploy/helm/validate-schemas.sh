@@ -96,7 +96,8 @@ check() { # check <name> <helm args...>
     printf '%s\n' "$rendered" | ruby "$work/pick.rb" "${pair%%:*}" | "$kc" -strict -summary -schema-location "$schemas/${pair#*:}.json"
   done
 }
-check "defaults"
-check "full" -f examples/full.yaml
-check "full, ExternalSecret v1" -f examples/full.yaml --set secrets.externalSecret.apiVersion=external-secrets.io/v1
-check "minimal" -f examples/minimal.yaml
+check "single (default)"
+check "single with operators" -f examples/single.yaml
+check "cluster full" -f examples/cluster.yaml
+check "cluster, ExternalSecret v1beta1 (operators of the v0.x line)" -f examples/cluster.yaml --set secrets.externalSecret.apiVersion=external-secrets.io/v1beta1
+check "cluster minimal" -f examples/cluster-minimal.yaml

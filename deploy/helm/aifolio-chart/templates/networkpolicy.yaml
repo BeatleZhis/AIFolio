@@ -3,6 +3,7 @@
        operator keeps working without being listed here. */ -}}
 {{- $fullname := include "aifolio.fullname" . -}}
 {{- $np := .Values.networkPolicy }}
+{{- $cluster := eq (include "aifolio.mode" .) "cluster" -}}
 {{- $port := .Values.service.port }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -36,6 +37,7 @@ spec:
         - protocol: TCP
           port: {{ $port }}
     {{- end }}
+    {{- if $cluster }}
     # Render Jobs fetch sources and upload results.
     - from:
         - podSelector:
@@ -44,11 +46,12 @@ spec:
       ports:
         - protocol: TCP
           port: {{ $port }}
+    {{- end }}
     {{- with $np.extraIngress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
   egress:
-    {{- if .Values.postgres.enabled }}
+    {{- if and $cluster .Values.cluster.postgres.enabled }}
     - to:
         - podSelector:
             matchLabels:
@@ -57,20 +60,23 @@ spec:
         - protocol: TCP
           port: 5432
     {{- end }}
-    {{- if and (eq .Values.storage.blobs "s3") $np.s3Namespace }}
+    {{- if and $cluster (eq .Values.cluster.storage.blobs "s3") $np.s3Namespace }}
     - to:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: {{ $np.s3Namespace | quote }}
       ports:
         - protocol: TCP
-          port: {{ $np.s3Port | default 9000 }}
+          port: {{ $np.s3Port }}
     {{- end }}
-    # OIDC discovery, JWKS and the token endpoint.
+    # Dashboard login: OIDC discovery, JWKS and the token endpoint; LDAP.
     - ports:
         - protocol: TCP
           port: 443
-    # Name resolution for the database, object storage and the identity provider.
+    - ports:
+        - protocol: TCP
+          port: 636
+    # Name resolution for the identity provider and the platform services.
     - to:
         - namespaceSelector:
             matchLabels:
@@ -83,6 +89,7 @@ spec:
     {{- with $np.extraEgress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
+{{- if $cluster }}
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -102,7 +109,7 @@ spec:
     - ports:
         - protocol: TCP
           port: 443
-    {{- if .Values.postgres.enabled }}
+    {{- if .Values.cluster.postgres.enabled }}
     - to:
         - podSelector:
             matchLabels:
@@ -157,4 +164,5 @@ spec:
           port: 53
         - protocol: TCP
           port: 53
+{{- end }}
 {{- end }}

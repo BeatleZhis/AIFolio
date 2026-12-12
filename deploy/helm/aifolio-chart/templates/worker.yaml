@@ -1,5 +1,7 @@
+{{- if eq (include "aifolio.mode" .) "cluster" }}
 {{- $fullname := include "aifolio.fullname" . -}}
 {{- $validate := include "aifolio.validate" . -}}
+{{- $w := .Values.cluster.worker -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -10,7 +12,7 @@ metadata:
 spec:
   # The queue hands each build to exactly one worker through compare-and-set,
   # so a second replica only adds render throughput.
-  replicas: {{ .Values.worker.replicas }}
+  replicas: {{ $w.replicas }}
   selector:
     matchLabels:
       {{- include "aifolio.selectorLabels" . | nindent 6 }}
@@ -20,20 +22,20 @@ spec:
       labels:
         {{- include "aifolio.labels" . | nindent 8 }}
         app.kubernetes.io/component: worker
-        {{- with .Values.worker.podLabels }}
+        {{- with $w.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
-        {{- with .Values.worker.podAnnotations }}
+        {{- with $w.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
-      {{- if .Values.rbac.create }}
+      {{- if .Values.cluster.rbac.create }}
       serviceAccountName: {{ $fullname }}-worker
       {{- end }}
-      # Only the Job executor talks to the Kubernetes API.
-      automountServiceAccountToken: {{ eq .Values.build.executor "k8sjob" }}
+      # The worker talks to the Kubernetes API to create render Jobs.
+      automountServiceAccountToken: true
       {{- with (include "aifolio.imagePullSecrets" .) }}
       imagePullSecrets:
         {{- . | nindent 8 }}
@@ -41,52 +43,25 @@ spec:
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       initContainers:
-        # Migrations are idempotent and serialized by an advisory lock, so
-        # several replicas may run them at once. A Job would make Argo CD
-        # wait for a finished object on every sync.
-        - name: migrate
-          image: {{ include "aifolio.runtimeImage" . }}
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
-          command: ["migrate"]
-          {{- include "aifolio.envFrom" . | nindent 10 }}
-          {{- include "aifolio.postgresEnv" . | nindent 10 }}
-          securityContext:
-            {{- toYaml .Values.securityContext | nindent 12 }}
-          resources:
-            requests: { cpu: 10m, memory: 32Mi }
-            limits: { cpu: 500m, memory: 128Mi }
+        {{- include "aifolio.migrate" (dict "root" $ "image" (include "aifolio.runtimeImage" .) "mounts" (toYaml ($w.extraVolumeMounts | default list))) | nindent 8 }}
       containers:
         - name: worker
-          image: {{ include "aifolio.workerImage" . }}
+          image: {{ include "aifolio.runtimeImage" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          command: ["worker"]
+          args: ["worker"]
           {{- include "aifolio.envFrom" . | nindent 10 }}
           {{- include "aifolio.postgresEnv" . | nindent 10 }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           resources:
-            {{- toYaml .Values.worker.resources | nindent 12 }}
-          {{- with .Values.worker.extraVolumeMounts }}
+            {{- toYaml $w.resources | nindent 12 }}
+          {{- with $w.extraVolumeMounts }}
           volumeMounts:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-      {{- with .Values.worker.extraVolumes }}
+      {{- with $w.extraVolumes }}
       volumes:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.worker.topologySpreadConstraints }}
-      topologySpreadConstraints:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.worker.nodeSelector }}
-      nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.worker.tolerations }}
-      tolerations:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- with .Values.worker.affinity }}
-      affinity:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+      {{- include "aifolio.scheduling" $w | nindent 6 }}
+{{- end }}

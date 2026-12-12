@@ -24,7 +24,7 @@ spec:
       initContainers:
         - name: migrate
           image: aifolio:latest
-          command: ["migrate"]
+          args: ["migrate"]
           envFrom:
             - configMapRef:
                 name: aifolio-config
@@ -38,7 +38,7 @@ spec:
       containers:
         - name: worker
           image: aifolio-renderer:latest
-          command: ["worker"]
+          args: ["worker"]
           envFrom:
             - configMapRef:
                 name: aifolio-config

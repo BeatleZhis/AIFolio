@@ -52,7 +52,7 @@ deploy/helm/test-render.sh && deploy/helm/validate-schemas.sh
 | `internal/accounts` | Пользователи, внешние identity, подключения (PAT/OAuth/системное) |
 | `internal/onboarding` | Встроенный документ «Знакомство с AIFolio» |
 | `tools/vendor` | Скачивание закреплённых JS-ассетов при сборке образа |
-| `deploy/helm` | Helm-чарт `aifolio-chart`, примеры values, проверки рендера и схем |
+| `deploy/helm` | Helm-чарт `aifolio-chart`: режимы `single` и `cluster`, примеры values, проверки рендера и схем |
 | `deploy/k8s` | Kustomize-набор для быстрой проверки без чарта |
 | `.github/workflows` | `images` — сборка и публикация образов; `chart` — проверка и публикация чарта |
 
@@ -82,8 +82,8 @@ deploy/helm/test-render.sh && deploy/helm/validate-schemas.sh
 - Страница весит 9–12 МБ: в неё встраиваются Plotly, Vega и MathJax из `deploy/renderer/vendor.lock.json`. Контрольные суммы Quarto берите из `checksums.txt` релиза, не переписывайте вручную.
 - `render.Run` сам находит `/opt/vendor` в образе; вне образа задайте `AIFOLIO_BUILD_VENDOR_DIR`.
 - Образы публикует workflow `images`: ветки `dev**` — тег с полным хэшем коммита, тег `vX.Y.Z` — `X.Y.Z` и `latest`. Пакеты называются строчными: `ghcr.io/beatlezhis/aifolio` и `ghcr.io/beatlezhis/aifolio-renderer`. Dockerfile требует BuildKit: стадия сборки кросс-компилирует Go на машине сборки, чтобы мультиархитектурная сборка не шла под эмуляцией.
-- Чарт называется `aifolio-chart` и публикуется в `ghcr.io/beatlezhis/aifolio-chart`: имя должно совпадать с последним сегментом пути OCI, а `beatlezhis/aifolio` уже занято образами. `version` в `Chart.yaml` обязана равняться тегу релиза, иначе публикация отказывает. Helm 4 публикует только архивы (`.tgz`). Секретные значения в values не появляются никогда: либо `ExternalSecret`, либо `secrets.existingSecret`. Изменение шаблона проверяйте обоими скриптами из `deploy/helm`: каждый вид ресурса сверяется со схемой своего CRD.
-- Манифесты k8s проверены рендером и схемами, кластером — нет.
+- Чарт называется `aifolio-chart` и публикуется в `ghcr.io/beatlezhis/aifolio-chart`: имя должно совпадать с последним сегментом пути OCI, а `beatlezhis/aifolio` уже занято образами. `version` в `Chart.yaml` обязана равняться тегу релиза, иначе публикация отказывает. Helm 4 публикует только архивы (`.tgz`). Секретные значения в values не появляются никогда: либо `ExternalSecret`, либо `secrets.existingSecret`. External Secrets Operator v2 обслуживает только `external-secrets.io/v1` (проверено на живом кластере: `v1beta1` там `served=false`). ingress-nginx отклоняет `configuration-snippet` по умолчанию. Образ запускается через `ENTRYPOINT /aifolio`: в Kubernetes передавайте подкоманду через `args`, а не `command` (`command` заменяет ENTRYPOINT — на живом кластере это даёт `executable file not found`). В образе runtime бинарник лежит вне `PATH`, поэтому манифест Job'а обращается к нему по абсолютному пути. Топологию задаёт один переключатель `mode`: `single` — один под (`serve --worker`, renderer-образ, PVC), `cluster` — API, worker и Job'ы (Postgres + S3). Не добавляйте флажки, порождающие третью топологию: свободная комбинация «SQLite + отдельный worker» уже один раз дала нерабочую конфигурацию. Изменение шаблона проверяйте обоими скриптами из `deploy/helm`, а перед релизом — серверным `--dry-run=server` на живом кластере: отступ метки и замену ENTRYPOINT ловит только он.
+- В режиме `single` Quarto запускается через обёртку `BUILD_WRAPPER` (по умолчанию `offline`), если она есть в `PATH`: тот же seccomp-фильтр, что у Job'ов. Переход `single → cluster` переносит данные из SQLite в PostgreSQL, инструмента миграции нет — это предупреждение в документации, а не задача.
 
 ## Agent skills
 

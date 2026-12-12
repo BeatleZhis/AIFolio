@@ -198,7 +198,7 @@ func TestJobManifest(t *testing.T) {
 		checkContainer(t, pod.Spec.InitContainers[0], corev1.Container{
 			Name:    "fetch",
 			Image:   testOptions.TransferImage,
-			Command: []string{"aifolio", "transfer", "fetch"},
+			Command: []string{"/aifolio", "transfer", "fetch"},
 			Env: []corev1.EnvVar{
 				{Name: "BUILD_ID", Value: testBuildID},
 				{Name: "TRANSFER_TOKEN", Value: testCapability},
@@ -230,7 +230,7 @@ func TestJobManifest(t *testing.T) {
 		checkContainer(t, pod.Spec.Containers[1], corev1.Container{
 			Name:    "upload",
 			Image:   testOptions.TransferImage,
-			Command: []string{"aifolio", "transfer", "upload"},
+			Command: []string{"/aifolio", "transfer", "upload"},
 			Env: []corev1.EnvVar{
 				{Name: "BUILD_ID", Value: testBuildID},
 				{Name: "TRANSFER_TOKEN", Value: testCapability},
