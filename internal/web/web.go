@@ -399,7 +399,7 @@ func when(t *time.Time) string {
 
 func (w *Web) list(r *http.Request, p *auth.Principal, data *pageData) (string, error) {
 	data.Title = "Мои артефакты"
-	items, err := w.d.Svc.ListArtifacts(r.Context(), p, 200, 0)
+	items, err := w.d.Svc.ListArtifactsIncludingClosed(r.Context(), p, 200, 0)
 	for i := range items {
 		items[i].UpdatedAt = localStamp(items[i].UpdatedAt)
 	}
@@ -409,11 +409,11 @@ func (w *Web) list(r *http.Request, p *auth.Principal, data *pageData) (string, 
 
 func (w *Web) detail(r *http.Request, p *auth.Principal, data *pageData) (string, error) {
 	id := r.PathValue("id")
-	info, _, err := w.d.Svc.GetArtifact(r.Context(), p, id, false)
+	info, err := w.d.Svc.GetArtifactIncludingClosed(r.Context(), p, id)
 	if err != nil {
 		return "", err
 	}
-	revisions, err := w.d.Svc.Revisions(r.Context(), p, id)
+	revisions, err := w.d.Svc.RevisionsIncludingClosed(r.Context(), p, id)
 	if err != nil {
 		return "", err
 	}
@@ -421,7 +421,7 @@ func (w *Web) detail(r *http.Request, p *auth.Principal, data *pageData) (string
 	for i := range revisions {
 		revisions[i].CreatedAt = localStamp(revisions[i].CreatedAt)
 	}
-	data.Title, data.Artifact, data.Revisions = info.Title, info, revisions
+	data.Title, data.Artifact, data.Revisions, data.Deleted = info.Title, info, revisions, info.Deleted
 	return "detail", nil
 }
 

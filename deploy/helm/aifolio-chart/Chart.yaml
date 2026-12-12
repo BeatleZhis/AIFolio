@@ -4,7 +4,7 @@ description: AIFolio — сервис публикации артефактов 
 type: application
 # The chart's own version. It is bumped with every release and must equal the
 # git tag vX.Y.Z: the release workflow refuses to publish otherwise.
-version: 0.1.7
+version: 0.1.8
 # The image tag the chart deploys unless values pin another one.
-appVersion: "0.1.7"
+appVersion: "0.1.8"
 kubeVersion: ">=1.28.0-0"

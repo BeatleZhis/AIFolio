@@ -120,6 +120,21 @@ func versionConflict(current int64) error {
 }
 
 // owned loads an artifact the principal may manage, hiding anyone else's.
+// ownedIncludingClosed is owned without the closed-link check.
+func ownedIncludingClosed(ctx context.Context, q *store.Q, p *auth.Principal, id string) (*domain.Artifact, error) {
+	a, err := q.GetArtifact(ctx, id)
+	if err != nil {
+		if domain.IsKind(err, domain.KindNotFound) {
+			return nil, domain.NotFound("artifact")
+		}
+		return nil, err
+	}
+	if a.OwnerID != p.UserID {
+		return nil, domain.NotFound("artifact")
+	}
+	return a, nil
+}
+
 func owned(ctx context.Context, q *store.Q, p *auth.Principal, id string) (*domain.Artifact, error) {
 	a, err := q.GetArtifact(ctx, id)
 	if err != nil {
@@ -490,8 +505,12 @@ type ArtifactInfo struct {
 	Published   bool              `json:"published"`
 	ByteSize    int64             `json:"byte_size" jsonschema:"Size of the published page in bytes."`
 	LatestBuild *BuildInfo        `json:"latest_build,omitempty" jsonschema:"Newest accepted build, which may still be rendering."`
-	CreatedAt   string            `json:"created_at"`
-	UpdatedAt   string            `json:"updated_at"`
+	// Deleted is set when the public link is closed and the artifact is kept
+	// only for the recovery period. The dashboard shows such artifacts; the
+	// MCP tools do not.
+	Deleted   bool   `json:"deleted,omitempty" jsonschema:"The public link is closed; the artifact is kept for the recovery period."`
+	CreatedAt string `json:"created_at"`
+	UpdatedAt string `json:"updated_at"`
 }
 
 func stamp(t *time.Time) string {
@@ -508,7 +527,7 @@ func buildView(b *domain.Build, a *domain.Artifact) BuildInfo {
 
 func artifactView(base string, a *domain.Artifact, latest *domain.Build) ArtifactInfo {
 	info := ArtifactInfo{ArtifactID: a.ID, Title: a.Title, Format: a.Format, Visibility: a.Visibility, Version: a.Version, URL: a.URL(base),
-		Published: a.PublishedBuildID != nil && a.DeletedAt == nil, ByteSize: a.PublishedByteSize,
+		Published: a.PublishedBuildID != nil && a.DeletedAt == nil, Deleted: a.DeletedAt != nil, ByteSize: a.PublishedByteSize,
 		CreatedAt: stamp(&a.CreatedAt), UpdatedAt: stamp(&a.UpdatedAt)}
 	if latest != nil {
 		v := buildView(latest, a)
@@ -560,11 +579,21 @@ func (s *Service) GetArtifact(ctx context.Context, p *auth.Principal, id string,
 }
 
 // ListArtifacts lists the principal's artifacts, newest first.
+// ListArtifactsIncludingClosed is the dashboard's list: closed links stay in
+// it, marked Deleted, until the recovery period ends.
+func (s *Service) ListArtifactsIncludingClosed(ctx context.Context, p *auth.Principal, limit, offset int) ([]ArtifactInfo, error) {
+	return s.listArtifacts(ctx, p, limit, offset, true)
+}
+
 func (s *Service) ListArtifacts(ctx context.Context, p *auth.Principal, limit, offset int) ([]ArtifactInfo, error) {
+	return s.listArtifacts(ctx, p, limit, offset, false)
+}
+
+func (s *Service) listArtifacts(ctx context.Context, p *auth.Principal, limit, offset int, includeClosed bool) ([]ArtifactInfo, error) {
 	limit, offset = clampPage(limit, offset)
 	var out []ArtifactInfo
 	err := s.d.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
-		rows, err := q.ListArtifacts(ctx, p.UserID, limit, offset)
+		rows, err := q.ListArtifacts(ctx, p.UserID, limit, offset, includeClosed)
 		if err != nil {
 			return err
 		}
@@ -660,9 +689,22 @@ func (s *Service) Wait(ctx context.Context, buildID string, timeout time.Duratio
 
 // Revisions lists the builds of an artifact, newest first.
 func (s *Service) Revisions(ctx context.Context, p *auth.Principal, artifactID string) ([]BuildInfo, error) {
+	return s.revisions(ctx, p, artifactID, false)
+}
+
+// RevisionsIncludingClosed is the dashboard's view: a closed link keeps its
+// history while it can still be restored.
+func (s *Service) RevisionsIncludingClosed(ctx context.Context, p *auth.Principal, artifactID string) ([]BuildInfo, error) {
+	return s.revisions(ctx, p, artifactID, true)
+}
+
+func (s *Service) revisions(ctx context.Context, p *auth.Principal, artifactID string, includeClosed bool) ([]BuildInfo, error) {
 	var out []BuildInfo
 	err := s.d.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
 		a, err := owned(ctx, q, p, artifactID)
+		if includeClosed {
+			a, err = ownedIncludingClosed(ctx, q, p, artifactID)
+		}
 		if err != nil {
 			return err
 		}
@@ -678,12 +720,17 @@ func (s *Service) Revisions(ctx context.Context, p *auth.Principal, artifactID s
 	return out, err
 }
 
-func (s *Service) mutate(ctx context.Context, p *auth.Principal, artifactID string, baseVersion int64, fn func(ctx context.Context, q *store.Q, a *domain.Artifact) (*domain.Artifact, error)) (ArtifactInfo, error) {
+func (s *Service) mutate(ctx context.Context, p *auth.Principal, artifactID string, baseVersion int64, fn func(ctx context.Context, q *store.Q, a *domain.Artifact) (*domain.Artifact, error), closed func() error) (ArtifactInfo, error) {
 	var info ArtifactInfo
 	err := s.d.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
-		a, err := owned(ctx, q, p, artifactID)
+		// A closed link is still the owner's artifact: it is what Restore
+		// reopens. Every other mutation refuses it below.
+		a, err := ownedIncludingClosed(ctx, q, p, artifactID)
 		if err != nil {
 			return err
+		}
+		if a.DeletedAt != nil && closed != nil {
+			return closed()
 		}
 		if baseVersion <= 0 {
 			return domain.E(domain.KindPrecondition, "base_version is required: call get_artifact for the current version")
@@ -710,7 +757,7 @@ func (s *Service) Delete(ctx context.Context, p *auth.Principal, artifactID stri
 		}
 		a.DeletedAt, a.Version, a.UpdatedAt = &now, a.Version+1, now
 		return a, nil
-	})
+	}, func() error { return domain.Badf("the public link is already closed") })
 }
 
 // Restore reopens a link closed within the recovery window.
@@ -725,7 +772,7 @@ func (s *Service) Restore(ctx context.Context, p *auth.Principal, artifactID str
 		}
 		a.DeletedAt, a.Version, a.UpdatedAt = nil, a.Version+1, now
 		return a, nil
-	})
+	}, nil)
 }
 
 // Rollback points the public link at an earlier successful revision.
@@ -748,7 +795,7 @@ func (s *Service) Rollback(ctx context.Context, p *auth.Principal, artifactID, b
 		a.PublishedBuildID, a.DesiredBuildID, a.PublishedByteSize = &b.ID, &b.ID, b.HTMLSize
 		a.Version, a.UpdatedAt = a.Version+1, now
 		return a, nil
-	})
+	}, func() error { return domain.Badf("the public link is closed: restore it first") })
 }
 
 // Read serves the public page. The link itself is the capability.
@@ -818,6 +865,21 @@ func (s *Service) liveBuild(ctx context.Context, q *store.Q, buildID string) (*d
 		return nil, domain.E(domain.KindGone, "artifact was deleted")
 	}
 	return b, nil
+}
+
+// GetArtifactIncludingClosed is the dashboard's read: a closed link comes
+// back marked Deleted and without content, so it can be shown and restored.
+func (s *Service) GetArtifactIncludingClosed(ctx context.Context, p *auth.Principal, id string) (ArtifactInfo, error) {
+	var info ArtifactInfo
+	err := s.d.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
+		a, err := ownedIncludingClosed(ctx, q, p, id)
+		if err != nil {
+			return err
+		}
+		info, err = s.view(ctx, q, a)
+		return err
+	})
+	return info, err
 }
 
 // FetchSource hands the normalized package to a running build's renderer.
