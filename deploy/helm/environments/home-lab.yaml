@@ -60,9 +60,8 @@ networkPolicy:
   ingressNamespace: nginx-ingress
 
 # The home lab: one pod on the NFS storage class, reached at the addresses
-# above. The released 0.1.0 image still needs a transfer secret for in-process
-# renders; from 0.1.1 the single mode runs without any secret.
-image:
-  tag: "0.1.0"
+# above, on the images of the chart's release.
 secrets:
+  # Holds AUTH_SESSION_SECRET for the dashboard login. The single mode needs
+  # nothing else: renders never leave the process.
   existingSecret: aifolio-env
