@@ -67,11 +67,11 @@ flowchart LR
   A[Агент] -->|publish_artifact| B(Очередь builds)
   B --> C{Worker}
   C -->|local| D[Quarto в процессе]
-  C -->|k8sjob| E[Job: fetch → render → upload]
+  C -->|k8sjob| E["Job: fetch → render → upload"]
   D --> F[(Хранилище)]
   E -->|capability| B
   E --> F
-  F --> G[/d/uuid/ reader]
+  F --> G["/d/uuid/ — reader"]
 ```
 
 ```{mermaid}
