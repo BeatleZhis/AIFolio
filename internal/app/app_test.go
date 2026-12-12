@@ -847,3 +847,70 @@ func TestPublicLinkFollowsTheReaderHost(t *testing.T) {
 		plain.t.Fatalf("without a reader host the link must be the main origin: %s", got)
 	}
 }
+
+// Closing a link must be reversible from the dashboard, as the page promises:
+// the artifact stays in the list as closed, its page offers «Восстановить»,
+// and restoring brings the same link back. Agents do not see closed links.
+func TestClosedLinkCanBeRestoredFromTheDashboard(t *testing.T) {
+	h := newHarness(t)
+	res, rpcErr := h.tool("publish_artifact", h.publishArgs("closed", "# Closed\n\nText.\n"))
+	if rpcErr != nil {
+		h.t.Fatal(rpcErr)
+	}
+	out := h.decode(res)
+	if got := h.settle(out.Build.BuildID); got.Status != domain.BuildSucceeded {
+		h.t.Fatalf("build: %s (%s)", got.Status, got.Error)
+	}
+	id := out.Artifact.ArtifactID
+	b := h.browser()
+	// A dashboard session for the owner.
+	rec := httptest.NewRecorder()
+	h.app.Sessions.Start(rec, httptest.NewRequest("GET", "/", nil), h.user.ID)
+	b.Jar.SetCookies(u(h.server.URL), rec.Result().Cookies())
+	status, _, page := h.send(b, "GET", "/dashboard", nil)
+	csrf := hiddenValue(page, "_csrf")
+	if status != http.StatusOK || csrf == "" {
+		h.t.Fatalf("dashboard: %d", status)
+	}
+	if status, _, _ = h.send(b, "POST", "/dashboard/artifacts/"+id+"/delete", url.Values{"_csrf": {csrf}, "version": {"1"}}); status != http.StatusSeeOther {
+		h.t.Fatalf("delete: %d", status)
+	}
+	if status, _, _ := h.do("GET", "/d/"+id+"/", "", nil, nil); status != http.StatusNotFound {
+		h.t.Fatalf("the link must close at once: %d", status)
+	}
+	if res, _ := h.tool("list_artifacts", nil); strings.Contains(h.text(res)+string(res.StructuredContent), id) {
+		h.t.Fatal("a closed link is visible to agents")
+	}
+	// The dashboard keeps it and tells the truth about it.
+	if status, _, page = h.send(b, "GET", "/dashboard", nil); status != http.StatusOK || !strings.Contains(page, ">закрыта</a>") {
+		h.t.Fatalf("the closed link vanished from the list: %d", status)
+	}
+	if status, _, page = h.send(b, "GET", "/dashboard/artifacts/"+id, nil); status != http.StatusOK || !strings.Contains(page, "Восстановить") || !strings.Contains(page, "ссылка закрыта") {
+		h.t.Fatalf("the page of a closed link offers no way back: %d", status)
+	}
+	version := hiddenValue(page, "version")
+	// Deleting twice is refused rather than silently accepted.
+	if status, _, _ = h.send(b, "POST", "/dashboard/artifacts/"+id+"/delete", url.Values{"_csrf": {csrf}, "version": {version}}); status == http.StatusSeeOther {
+		h.t.Fatal("a closed link was closed again")
+	}
+	if status, _, _ = h.send(b, "POST", "/dashboard/artifacts/"+id+"/restore", url.Values{"_csrf": {csrf}, "version": {version}}); status != http.StatusSeeOther {
+		h.t.Fatalf("restore: %d", status)
+	}
+	if status, _, body := h.do("GET", "/d/"+id+"/", "", nil, nil); status != http.StatusOK || !strings.Contains(body, "Closed") {
+		h.t.Fatalf("the same link must serve the page again: %d", status)
+	}
+	if res, _ := h.tool("get_artifact", map[string]any{"artifact_id": id}); res.IsError {
+		h.t.Fatalf("the restored artifact is invisible to agents: %s", h.text(res))
+	}
+	if status, _, page = h.send(b, "GET", "/dashboard/artifacts/"+id, nil); status != http.StatusOK || strings.Contains(page, "Восстановить") {
+		h.t.Fatal("a restored artifact still offers a restore")
+	}
+}
+
+func u(raw string) *url.URL {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		panic(err)
+	}
+	return parsed
+}

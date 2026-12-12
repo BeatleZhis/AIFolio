@@ -57,7 +57,7 @@ const listTmpl = `{{define "content"}}<h1>Мои артефакты</h1>
 <div class="card"><table><tr><th>Заголовок</th><th>Формат</th><th>Сборка</th><th>Обновлён</th><th></th></tr>
 {{range .Artifacts}}<tr><td><a href="/dashboard/artifacts/{{.ArtifactID}}">{{.Title}}</a></td><td>{{.Format}}</td>
 <td><span class="badge {{if .LatestBuild}}{{.LatestBuild.Status}}{{else}}{{if .Published}}succeeded{{else}}queued{{end}}{{end}}">{{if .LatestBuild}}{{.LatestBuild.Status}}{{else if .Published}}succeeded{{else}}—{{end}}</span></td>
-<td class="muted">{{.UpdatedAt}}</td><td>{{if .Published}}<a class="btn secondary" href="{{.URL}}" target="_blank" rel="noopener">Открыть</a>{{end}}</td></tr>
+<td class="muted">{{.UpdatedAt}}</td><td>{{if .Published}}<a class="btn secondary" href="{{.URL}}" target="_blank" rel="noopener">Открыть</a>{{else if .Deleted}}<a class="muted" href="/dashboard/artifacts/{{.ArtifactID}}">закрыта</a>{{end}}</td></tr>
 {{else}}<tr><td colspan="5" class="muted">Пока пусто. Опубликуйте первый документ через MCP-инструмент <code>publish_artifact</code>.</td></tr>{{end}}</table></div>
 <p class="muted">Публикация: <code>POST {{.BaseURL}}/mcp</code> с заголовком <code>Authorization: Bearer &lt;токен&gt;</code>. Токены — на вкладке <a href="/dashboard/connections">Подключения</a>.</p>{{end}}`
 

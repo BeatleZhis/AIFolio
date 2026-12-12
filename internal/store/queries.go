@@ -377,8 +377,14 @@ func (q *Q) CountArtifacts(ctx context.Context, ownerID string) (int64, error) {
 	return n, err
 }
 
-func (q *Q) ListArtifacts(ctx context.Context, ownerID string, limit, offset int) ([]domain.Artifact, error) {
-	rows, err := q.query(ctx, "SELECT "+artifactCols+" FROM artifacts WHERE owner_id = ? AND deleted_at IS NULL "+
+// ListArtifacts returns the owner's artifacts, newest first; closed links
+// (soft-deleted) are left out unless asked for.
+func (q *Q) ListArtifacts(ctx context.Context, ownerID string, limit, offset int, includeClosed bool) ([]domain.Artifact, error) {
+	where := "owner_id = ? AND deleted_at IS NULL"
+	if includeClosed {
+		where = "owner_id = ?"
+	}
+	rows, err := q.query(ctx, "SELECT "+artifactCols+" FROM artifacts WHERE "+where+" "+
 		"ORDER BY updated_at DESC, id LIMIT ? OFFSET ?", ownerID, limit, offset)
 	if err != nil {
 		return nil, err
