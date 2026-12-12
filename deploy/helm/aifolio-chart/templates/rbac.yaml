@@ -1,0 +1,45 @@
+{{- if and (eq (include "aifolio.mode" .) "cluster") .Values.cluster.rbac.create }}
+{{- /* Only the worker may create Jobs; render Jobs run as the build account and
+       never receive a token for it. */ -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "aifolio.fullname" . }}-worker
+  labels:
+    {{- include "aifolio.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "aifolio.fullname" . }}-build-jobs
+  labels:
+    {{- include "aifolio.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "aifolio.fullname" . }}-build-jobs
+  labels:
+    {{- include "aifolio.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "aifolio.fullname" . }}-build-jobs
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "aifolio.fullname" . }}-worker
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "aifolio.buildServiceAccount" . }}
+  labels:
+    {{- include "aifolio.labels" . | nindent 4 }}
+    app.kubernetes.io/component: build
+{{- end }}

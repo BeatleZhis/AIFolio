@@ -7,15 +7,18 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/BeatleZhis/AIFolio/internal/accounts"
 	"github.com/BeatleZhis/AIFolio/internal/app"
+	"github.com/BeatleZhis/AIFolio/internal/auth/password"
 	"github.com/BeatleZhis/AIFolio/internal/build"
 	"github.com/BeatleZhis/AIFolio/internal/config"
 	"github.com/BeatleZhis/AIFolio/internal/domain"
@@ -102,6 +105,10 @@ func serve(ctx context.Context, args []string) error {
 		return err
 	}
 	defer a.Close()
+	// The administrator account is in place before the first request.
+	if err := a.EnsureAdmin(ctx); err != nil {
+		return err
+	}
 	if err := a.OnboardAll(ctx); err != nil {
 		slog.Warn("onboarding backfill failed", "err", err)
 	}
@@ -179,9 +186,17 @@ func withStore(ctx context.Context, fn func(a *app.App) error) error {
 	return fn(a)
 }
 
+const userUsage = "usage: aifolio user create --email <email> [--name <name>] | aifolio user set-password --email <email> --password-stdin"
+
 func userCmd(ctx context.Context, args []string) error {
-	if len(args) == 0 || args[0] != "create" {
-		return errors.New("usage: aifolio user create --email <email> [--name <name>]")
+	if len(args) == 0 {
+		return errors.New(userUsage)
+	}
+	if args[0] == "set-password" {
+		return userSetPassword(ctx, args[1:])
+	}
+	if args[0] != "create" {
+		return errors.New(userUsage)
 	}
 	// The subcommand comes first; flags are parsed from what follows it.
 	fs := flag.NewFlagSet("user create", flag.ExitOnError)
@@ -205,13 +220,49 @@ func userCmd(ctx context.Context, args []string) error {
 	})
 }
 
+// userSetPassword sets the password of the built-in dashboard login. The
+// password comes from standard input, so it never appears in a process list
+// or a shell history.
+func userSetPassword(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("user set-password", flag.ExitOnError)
+	email := fs.String("email", "", "account email")
+	fromStdin := fs.Bool("password-stdin", false, "read the password from standard input")
+	_ = fs.Parse(args)
+	if *email == "" || !*fromStdin {
+		return errors.New("usage: aifolio user set-password --email <email> --password-stdin  (printf '%s' \"$p\" | ...)")
+	}
+	raw, err := io.ReadAll(io.LimitReader(os.Stdin, password.MaxLen+2))
+	if err != nil {
+		return err
+	}
+	secret := strings.TrimSpace(string(raw))
+	if !password.Valid(secret) {
+		return fmt.Errorf("the password must be %d to %d characters", password.MinLen, password.MaxLen)
+	}
+	hash, err := password.Hash(secret)
+	if err != nil {
+		return err
+	}
+	return withStore(ctx, func(a *app.App) error {
+		user, err := a.Accounts.FindUser(ctx, *email)
+		if err != nil {
+			return fmt.Errorf("no account for %s: %w", *email, err)
+		}
+		if err := a.Accounts.SetPassword(ctx, user.ID, hash); err != nil {
+			return err
+		}
+		fmt.Printf("password set for %s\n", user.Email)
+		return nil
+	})
+}
+
 func tokenCmd(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return errors.New("usage: aifolio token create|list|revoke ...")
 	}
 	action, rest := args[0], args[1:]
 	fs := flag.NewFlagSet("token "+action, flag.ExitOnError)
-	email := fs.String("email", "", "account email or id")
+	email := fs.String("email", "", "account email or id; create makes the account when it does not exist")
 	label := fs.String("label", "", "connection label")
 	id := fs.String("id", "", "connection id")
 	ttl := fs.Duration("ttl", 0, "token lifetime, e.g. 2160h")
@@ -220,9 +271,24 @@ func tokenCmd(ctx context.Context, args []string) error {
 		return errors.New("--email is required")
 	}
 	return withStore(ctx, func(a *app.App) error {
-		user, err := a.Accounts.FindUser(ctx, *email)
-		if err != nil {
-			return fmt.Errorf("no account for %s: %w", *email, err)
+		var user *domain.User
+		var err error
+		if action == "create" {
+			// Minting the first token is the bootstrap: the account is created
+			// on the spot, with the welcome document queued.
+			var created bool
+			user, created, err = a.EnsureAccount(ctx, *email, "")
+			if err != nil {
+				return err
+			}
+			if created {
+				fmt.Fprintf(os.Stderr, "created account %s\n", user.Email)
+			}
+		} else {
+			user, err = a.Accounts.FindUser(ctx, *email)
+			if err != nil {
+				return fmt.Errorf("no account for %s: %w", *email, err)
+			}
 		}
 		switch action {
 		case "create":

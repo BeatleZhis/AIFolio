@@ -55,6 +55,8 @@ RUN apt-get update \
     && dpkg -i /tmp/quarto.deb && rm /tmp/quarto.deb
 COPY --from=offline /out/offline /usr/local/bin/offline
 COPY --from=build /out/aifolio /usr/local/bin/aifolio
+# The runtime image keeps the binary at /aifolio; answer on both paths.
+RUN ln -s /usr/local/bin/aifolio /aifolio
 COPY --from=build /out/vendor /opt/vendor
 USER 65532:65532
 ENTRYPOINT ["offline", "aifolio"]

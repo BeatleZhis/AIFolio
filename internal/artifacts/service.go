@@ -782,10 +782,28 @@ func (s *Service) Capability(buildID string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+// transferCheck is what a transfer starts with: the running build it is for.
+type transferCheck func(ctx context.Context, q *store.Q, buildID, token string) (*domain.Build, error)
+
+// checkCapability is the check for callers that come from outside: they must
+// hold the token of exactly this build. With no secret configured no token
+// authorizes anything, so one minted over an empty key is refused here.
 func (s *Service) checkCapability(ctx context.Context, q *store.Q, buildID, token string) (*domain.Build, error) {
 	if s.d.TransferSecret == "" || token == "" || !hmac.Equal([]byte(token), []byte(s.Capability(buildID))) {
 		return nil, domain.E(domain.KindUnauthorized, "invalid build capability")
 	}
+	return s.liveBuild(ctx, q, buildID)
+}
+
+// claimedBuild is the check for transfers that never leave this process. The
+// worker has already claimed the build through the queue, so the token adds
+// nothing and only liveness is left to verify.
+func (s *Service) claimedBuild(ctx context.Context, q *store.Q, buildID, _ string) (*domain.Build, error) {
+	return s.liveBuild(ctx, q, buildID)
+}
+
+// liveBuild returns the build a transfer is for while it may still run.
+func (s *Service) liveBuild(ctx context.Context, q *store.Q, buildID string) (*domain.Build, error) {
 	b, err := q.GetBuildMeta(ctx, buildID)
 	if err != nil {
 		return nil, domain.E(domain.KindGone, "build capability expired")
@@ -803,9 +821,13 @@ func (s *Service) checkCapability(ctx context.Context, q *store.Q, buildID, toke
 
 // FetchSource hands the normalized package to a running build's renderer.
 func (s *Service) FetchSource(ctx context.Context, buildID, capability string) ([]byte, error) {
+	return s.fetchSource(ctx, buildID, capability, s.checkCapability)
+}
+
+func (s *Service) fetchSource(ctx context.Context, buildID, capability string, check transferCheck) ([]byte, error) {
 	var source []byte
 	err := s.d.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
-		meta, err := s.checkCapability(ctx, q, buildID, capability)
+		meta, err := check(ctx, q, buildID, capability)
 		if err != nil {
 			return err
 		}
@@ -823,6 +845,10 @@ func (s *Service) FetchSource(ctx context.Context, buildID, capability string) (
 // when the artifact still wants this build. The page is written before the
 // transaction: only the transaction changes what readers see.
 func (s *Service) PutResult(ctx context.Context, buildID, capability string, page []byte) (BuildInfo, error) {
+	return s.putResult(ctx, buildID, capability, s.checkCapability, page)
+}
+
+func (s *Service) putResult(ctx context.Context, buildID, capability string, check transferCheck, page []byte) (BuildInfo, error) {
 	if len(page) == 0 || int64(len(page)) > s.d.Limits.MaxHTMLBytes || !bytes.Contains(bytes.ToLower(page[:min(len(page), 4096)]), []byte("<html")) {
 		return BuildInfo{}, domain.Badf("invalid HTML result")
 	}
@@ -843,7 +869,7 @@ func (s *Service) PutResult(ctx context.Context, buildID, capability string, pag
 	var cleared []domain.Build
 	now := s.now()
 	err = s.d.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
-		meta, err := s.checkCapability(ctx, q, buildID, capability)
+		meta, err := check(ctx, q, buildID, capability)
 		if err != nil {
 			discard()
 			return err
@@ -889,9 +915,13 @@ func (s *Service) PutResult(ctx context.Context, buildID, capability string, pag
 
 // PutError records a renderer failure.
 func (s *Service) PutError(ctx context.Context, buildID, capability, message string) error {
+	return s.putError(ctx, buildID, capability, s.checkCapability, message)
+}
+
+func (s *Service) putError(ctx context.Context, buildID, capability string, check transferCheck, message string) error {
 	now := s.now()
 	return s.d.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
-		meta, err := s.checkCapability(ctx, q, buildID, capability)
+		meta, err := check(ctx, q, buildID, capability)
 		if err != nil {
 			return err
 		}
@@ -900,22 +930,24 @@ func (s *Service) PutError(ctx context.Context, buildID, capability, message str
 }
 
 // InProcessTransfer performs a build's transfers without leaving the worker,
-// for the local executor; it is the same code the HTTP endpoints run.
+// for the local executor. It runs the code the HTTP endpoints run, minus the
+// token check: nothing crosses a trust boundary, so this deployment needs no
+// transfer secret.
 func (s *Service) InProcessTransfer() build.Transfer { return inProcess{s} }
 
 type inProcess struct{ s *Service }
 
 func (t inProcess) FetchSource(ctx context.Context, buildID, capability string) ([]byte, error) {
-	return t.s.FetchSource(ctx, buildID, capability)
+	return t.s.fetchSource(ctx, buildID, capability, t.s.claimedBuild)
 }
 
 func (t inProcess) PutResult(ctx context.Context, buildID, capability string, html []byte) error {
-	_, err := t.s.PutResult(ctx, buildID, capability, html)
+	_, err := t.s.putResult(ctx, buildID, capability, t.s.claimedBuild, html)
 	return err
 }
 
 func (t inProcess) PutError(ctx context.Context, buildID, capability, msg string) error {
-	return t.s.PutError(ctx, buildID, capability, msg)
+	return t.s.putError(ctx, buildID, capability, t.s.claimedBuild, msg)
 }
 
 // Ready reports whether the metadata store answers.

@@ -10,6 +10,11 @@ on:
   push:
     branches: ["dev**"]
     tags: ["v*"]
+    # Changes confined to these paths cannot change an image.
+    paths-ignore:
+      - "deploy/**"
+      - "**/*.md"
+      - "docs/**"
   workflow_dispatch:
 
 concurrency:

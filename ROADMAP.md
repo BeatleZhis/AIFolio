@@ -9,9 +9,11 @@
 | Хранилища: SQLite+диск, Postgres, S3 | готово; S3 и Postgres — на реальных MinIO/Postgres в тестах |
 | Авторизация: PAT, OIDC/Keycloak, LDAP | готово; против фейкового IdP и контейнера OpenLDAP, с корпоративным IdP не проверялось |
 | Reader, дашборд, подключения, приветственный документ | готово |
-| Образы, compose, манифесты k8s | образы собираются; манифесты проходят `kustomize`; compose-стек целиком не поднимался |
+| Образы Docker | готово (#12): публикация в ghcr по политике тегов, две архитектуры |
+| Helm-чарт | готово (#7): CNPG, ExternalSecret, Ingress, HTTPRoute |
+| Compose-стек, кластер | режим `single` проверен установкой в кластере (PVC, публикация, перезапуск); `cluster` — только серверный dry-run: в том кластере нет PostgreSQL; compose-стек целиком не поднимался |
 | Лимит хранимых ревизий | готово (#1) |
-| Остальной retention, комментарии, аудит, метрики, React-формат | не реализовано |
+| Compose-стенд, аудит, ограничение частоты, CI, проверка целостности, комментарии, React-формат | не реализовано |
 
 ## v0.2 — эксплуатационная готовность
 
@@ -25,10 +27,10 @@
 - **Ограничение частоты** — [#3](https://github.com/BeatleZhis/AIFolio/issues/3). Фиксированное окно для входа, `/mcp`, `/api` — в БД, чтобы работать при нескольких репликах.
 - **CI** — [#4](https://github.com/BeatleZhis/AIFolio/issues/4). GitHub Actions: `build/vet/test`, `gofmt`; интеграционные тесты на runner с Docker. Образы — отдельной задачей.
 - **Образы Docker** — [#12](https://github.com/BeatleZhis/AIFolio/issues/12). Воспроизводимая сборка runtime и renderer под linux/amd64 и linux/arm64, версия из тега Git, OCI-метки, публикация в ghcr по тегу, дымовая проверка перед публикацией.
-- **Helm-чарт** — [#7](https://github.com/BeatleZhis/AIFolio/issues/7). Чарт для Argo CD: API, worker, RBAC, NetworkPolicy, ingress; CNPG-кластер и External Secret включаются флагами; образы закрепляются тегом или digest; миграции остаются initContainer'ом, чтобы sync не зависел от одноразовых Job. Kustomize остаётся для быстрой проверки.
+- **Helm-чарт** — сделано, [#7](https://github.com/BeatleZhis/AIFolio/issues/7). Две топологии за переключателем `mode`: `single` — один под с PVC (API, worker и рендер в одном процессе), `cluster` — API, worker и Job'ы на PostgreSQL и S3. CNPG и External Secrets Operator, Ingress и HTTPRoute (Gateway API), строгая проверка по схемам CRD, публикация в ghcr вместе с релизом. Переход между режимами — перенос данных без инструмента миграции (предупреждение в документации).
 - **Резервное копирование** — [#6](https://github.com/BeatleZhis/AIFolio/issues/6). Команда проверки целостности (сверяет ссылки публикуемых ревизий с телами) и runbook восстановления «база + бакет».
 - **Стенд compose** — [#5](https://github.com/BeatleZhis/AIFolio/issues/5). Стек поднимается одной командой с рабочей инициализацией бакета; публикация → рендер → reader проверены.
-- **Проверка в кластере** — [#11](https://github.com/BeatleZhis/AIFolio/issues/11), для человека; ждёт helm-чарт (#7) и образы (#12). Чарт применяется через Argo CD: Jobs под `restricted` Pod Security, NetworkPolicy, RBAC.
+- **Проверка в кластере** — [#11](https://github.com/BeatleZhis/AIFolio/issues/11). Режим `single` проверен установкой в домашнем кластере: PVC на NFS, вход в дашборд, токен, публикация с рендером, сохранение после перезапуска пода. Осталось для человека: режим `cluster` с настоящими PostgreSQL и S3, Ingress и HTTPRoute с реальными именами и сертификатами.
 
 ## v0.3 — совместная работа
 

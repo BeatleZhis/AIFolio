@@ -311,3 +311,50 @@ func TestClearBuildBodies(t *testing.T) {
 	})
 	_ = ctx
 }
+
+func TestUserPasswordLifecycle(t *testing.T) {
+	st, _ := openTest(t)
+	var id string
+	tx(t, st, func(ctx context.Context, q *Q) error {
+		var err error
+		id, err = q.UpsertUser(ctx, &domain.User{ID: domain.NewID(), Email: "pw@example.com", CreatedAt: now})
+		return err
+	})
+	tx(t, st, func(ctx context.Context, q *Q) error {
+		if _, _, _, err := q.UserPassword(ctx, id); !domain.IsKind(err, domain.KindNotFound) {
+			t.Fatalf("an account without a password must read as not found, got %v", err)
+		}
+		if err := q.SetUserPassword(ctx, id, "hash-1", now); err != nil {
+			return err
+		}
+		if hash, failed, locked, err := q.UserPassword(ctx, id); err != nil || hash != "hash-1" || failed != 0 || !locked.IsZero() {
+			t.Fatalf("after setting: %q %d %v %v", hash, failed, locked, err)
+		}
+		if locked, err := q.UserPasswordFailed(ctx, id, 2, time.Minute, now); err != nil || locked {
+			t.Fatalf("the first failure must not lock: locked=%v err=%v", locked, err)
+		}
+		if locked, err := q.UserPasswordFailed(ctx, id, 2, time.Minute, now); err != nil || !locked {
+			t.Fatalf("the second failure must lock: locked=%v err=%v", locked, err)
+		}
+		if _, failed, locked, err := q.UserPassword(ctx, id); err != nil || failed != 2 || !locked.Equal(now.Add(time.Minute)) {
+			t.Fatalf("while locked: %d %v %v", failed, locked, err)
+		}
+		// A new password lifts the lock.
+		if err := q.SetUserPassword(ctx, id, "hash-2", now); err != nil {
+			return err
+		}
+		if hash, failed, locked, err := q.UserPassword(ctx, id); err != nil || hash != "hash-2" || failed != 0 || !locked.IsZero() {
+			t.Fatalf("after replacing: %q %d %v %v", hash, failed, locked, err)
+		}
+		if _, err := q.UserPasswordFailed(ctx, id, 2, time.Minute, now); err != nil {
+			return err
+		}
+		if err := q.UserPasswordSucceeded(ctx, id, now); err != nil {
+			return err
+		}
+		if _, failed, locked, err := q.UserPassword(ctx, id); err != nil || failed != 0 || !locked.IsZero() {
+			t.Fatalf("after a success: %d %v %v", failed, locked, err)
+		}
+		return nil
+	})
+}

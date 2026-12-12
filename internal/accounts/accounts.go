@@ -251,6 +251,14 @@ func (a *Accounts) CreateUser(ctx context.Context, email, name string) (*domain.
 	return user, nil
 }
 
+// SetPassword gives an account a password for the built-in login and lifts
+// its lock.
+func (a *Accounts) SetPassword(ctx context.Context, userID, hash string) error {
+	return a.d.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
+		return q.SetUserPassword(ctx, userID, hash, a.now())
+	})
+}
+
 // FindUser resolves a user by id or email.
 func (a *Accounts) FindUser(ctx context.Context, idOrEmail string) (*domain.User, error) {
 	var user *domain.User

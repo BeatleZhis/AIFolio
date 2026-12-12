@@ -3,13 +3,20 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"github.com/BeatleZhis/AIFolio/internal/auth/password"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -518,4 +525,216 @@ func TestEndToEnd(t *testing.T) {
 			t.Fatalf("resource metadata: %d", status)
 		}
 	})
+}
+
+// A deployment that renders in-process needs no transfer secret: nothing
+// leaves the process. The HTTP transfer endpoints still refuse every token
+// when no secret is configured, including one minted over an empty key.
+func TestInProcessRenderNeedsNoTransferSecret(t *testing.T) {
+	h := newHarnessWith(t, func(c *config.Config) { c.TransferSecret = "" })
+	res, rpcErr := h.tool("publish_artifact", h.publishArgs("no-secret", "# Without a secret\n"))
+	if rpcErr != nil {
+		h.t.Fatal(rpcErr)
+	}
+	out := h.decode(res)
+	buildID := out.Build.BuildID
+
+	mac := hmac.New(sha256.New, nil) // the empty key an attacker would assume
+	mac.Write([]byte("build:" + buildID))
+	status, _, body := h.do("GET", "/internal/builds/"+buildID+"/source", hex.EncodeToString(mac.Sum(nil)), nil, nil)
+	if status != http.StatusUnauthorized {
+		h.t.Fatalf("a capability minted over an empty key: status %d, want 401: %s", status, body)
+	}
+	if got := h.settle(buildID); got.Status != domain.BuildSucceeded {
+		h.t.Fatalf("build %s: %s (%s)", buildID, got.Status, got.Error)
+	}
+	status, _, body = h.do("GET", "/d/"+out.Artifact.ArtifactID+"/", "", nil, nil)
+	if status != http.StatusOK || !strings.Contains(body, "<html") {
+		h.t.Fatalf("reader: status %d, want 200 with a page: %.200s", status, body)
+	}
+}
+
+// Minting the first token is the bootstrap: the account appears with the
+// welcome document queued, and an existing account is returned as it is.
+func TestEnsureAccountBootstraps(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	u, created, err := h.app.EnsureAccount(ctx, "Bob@Example.com", "")
+	if err != nil || !created {
+		h.t.Fatalf("first call: created=%v err=%v", created, err)
+	}
+	if u.Email != "bob@example.com" {
+		h.t.Fatalf("email was not normalized: %q", u.Email)
+	}
+	p := &auth.Principal{UserID: u.ID, Kind: auth.KindHuman}
+	list, err := h.app.Svc.ListArtifacts(ctx, p, 10, 0)
+	if err != nil || len(list) != 1 || list[0].Title != "Знакомство с AIFolio" {
+		h.t.Fatalf("the new account's artifacts: %v (len %d), err=%v", titles(list), len(list), err)
+	}
+	again, created, err := h.app.EnsureAccount(ctx, u.ID, "")
+	if err != nil || created || again.ID != u.ID {
+		h.t.Fatalf("second call: created=%v err=%v id=%s", created, err, again.ID)
+	}
+	if list, err = h.app.Svc.ListArtifacts(ctx, p, 10, 0); err != nil || len(list) != 1 {
+		h.t.Fatalf("an existing account must not be onboarded twice: len %d, err=%v", len(list), err)
+	}
+	if _, _, err := h.app.EnsureAccount(ctx, "not-an-email", ""); err == nil {
+		h.t.Fatal("an invalid email must be refused, not made into an account")
+	}
+}
+
+func titles(list []artifacts.ArtifactInfo) []string {
+	out := make([]string, len(list))
+	for i, a := range list {
+		out[i] = a.Title
+	}
+	return out
+}
+
+// browser returns a client that keeps cookies, as a browser does.
+func (h *harness) browser() *http.Client {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+// send makes a request with a form body and returns the status, headers and body.
+func (h *harness) send(c *http.Client, method, p string, form url.Values) (int, http.Header, string) {
+	h.t.Helper()
+	var rd io.Reader
+	if form != nil {
+		rd = strings.NewReader(form.Encode())
+	}
+	req, err := http.NewRequest(method, h.server.URL+p, rd)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	res, err := c.Do(req)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	data, _ := io.ReadAll(res.Body)
+	return res.StatusCode, res.Header, string(data)
+}
+
+// hiddenValue reads a hidden input of a form.
+func hiddenValue(body, name string) string {
+	m := regexp.MustCompile(`name="` + regexp.QuoteMeta(name) + `" value="([^"]+)"`).FindStringSubmatch(body)
+	if len(m) != 2 {
+		return ""
+	}
+	return m[1]
+}
+
+func TestPasswordLogin(t *testing.T) {
+	const secret = "correct horse battery staple"
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.Auth.LoginProviders = []string{"password"}
+		c.Auth.Password = config.PasswordConfig{MaxFailures: 2, LockFor: 600 * time.Millisecond}
+	})
+	ctx := context.Background()
+	u, _, err := h.app.EnsureAccount(ctx, "bob@example.com", "Bob")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	hash, err := password.Hash(secret)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if err := h.app.Accounts.SetPassword(ctx, u.ID, hash); err != nil {
+		h.t.Fatal(err)
+	}
+	if status, _, body := h.do("GET", "/login", "", nil, nil); status != http.StatusOK || !strings.Contains(body, "/login/password") {
+		h.t.Fatalf("the login page does not offer the password login: %d", status)
+	}
+	b := h.browser()
+	status, _, form := h.send(b, "GET", "/login/password", nil)
+	csrf := hiddenValue(form, "_csrf")
+	if status != http.StatusOK || csrf == "" {
+		h.t.Fatalf("the form or its token is missing: %d", status)
+	}
+	// A foreign site must not be able to post this form for the user.
+	status, _, _ = h.send(b, "POST", "/login/password", url.Values{"email": {"bob@example.com"}, "password": {secret}})
+	if status != http.StatusForbidden {
+		h.t.Fatalf("without the token: %d, want 403", status)
+	}
+	login := func(email, pw string) (int, string) {
+		v := url.Values{"email": {email}, "password": {pw}, "_csrf": {csrf}}
+		status, head, body := h.send(b, "POST", "/login/password", v)
+		if strings.Contains(body, "horse") {
+			h.t.Fatal("the password came back in the answer")
+		}
+		return status, head.Get("Location")
+	}
+	if status, _ := login("bob@example.com", "wrong password"); status != http.StatusUnauthorized {
+		h.t.Fatalf("a wrong password: %d, want 401", status)
+	}
+	if status, _ := login("nobody@example.com", secret); status != http.StatusUnauthorized {
+		h.t.Fatalf("an unknown account: %d, want 401", status)
+	}
+	// Two failures in a row lock the account, even against the right password.
+	if status, _ := login("bob@example.com", "wrong password again"); status != http.StatusUnauthorized {
+		h.t.Fatalf("a wrong password: %d, want 401", status)
+	}
+	if status, _ := login("bob@example.com", secret); status != http.StatusUnauthorized {
+		h.t.Fatalf("a locked account was let in: %d", status)
+	}
+	time.Sleep(700 * time.Millisecond)
+	status, loc := login("bob@example.com", secret)
+	if status != http.StatusSeeOther || loc != "/dashboard" {
+		h.t.Fatalf("after the lock expired: %d %s", status, loc)
+	}
+	status, _, body := h.send(b, "GET", "/dashboard", nil)
+	if status != http.StatusOK || !strings.Contains(body, "bob@example.com") {
+		h.t.Fatalf("the dashboard after login: %d", status)
+	}
+}
+
+// The administrator account is created at startup and follows its configured
+// password; running it again, as every replica does, changes nothing.
+func TestEnsureAdmin(t *testing.T) {
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.Auth.LoginProviders = []string{"password"}
+		c.Auth.AdminEmails = []string{"admin@example.com"}
+		c.Auth.BootstrapAdminEmail, c.Auth.BootstrapAdminPassword = "admin@example.com", "first-password-1"
+	})
+	ctx := context.Background()
+	for i := 0; i < 2; i++ {
+		if err := h.app.EnsureAdmin(ctx); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	u, err := h.app.Accounts.FindUser(ctx, "Admin@Example.com")
+	if err != nil || !u.HasRole(domain.RoleAdmin) {
+		h.t.Fatalf("the administrator account: %v %v", u, err)
+	}
+	if list, err := h.app.Svc.ListArtifacts(ctx, &auth.Principal{UserID: u.ID, Kind: auth.KindHuman}, 10, 0); err != nil || len(list) != 1 {
+		h.t.Fatalf("the administrator's welcome document: %d %v", len(list), err)
+	}
+	b := h.browser()
+	_, _, form := h.send(b, "GET", "/login/password", nil)
+	csrf := hiddenValue(form, "_csrf")
+	login := func(pw string) int {
+		status, _, _ := h.send(b, "POST", "/login/password", url.Values{"email": {"admin@example.com"}, "password": {pw}, "_csrf": {csrf}})
+		return status
+	}
+	if login("first-password-1") != http.StatusSeeOther {
+		h.t.Fatalf("the configured password does not log in: %d", login("first-password-1"))
+	}
+	h.app.Cfg.Auth.BootstrapAdminPassword = "second-password-2"
+	if err := h.app.EnsureAdmin(ctx); err != nil {
+		h.t.Fatal(err)
+	}
+	if login("first-password-1") != http.StatusUnauthorized {
+		h.t.Fatal("the old password still logs in")
+	}
+	if login("second-password-2") != http.StatusSeeOther {
+		h.t.Fatal("the new password does not log in")
+	}
 }

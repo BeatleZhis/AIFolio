@@ -190,6 +190,13 @@ type LoginProvider interface {
 	Finish(w http.ResponseWriter, r *http.Request) (*Identity, string, error)
 }
 
+// FormLogin marks a provider whose flow is a form posted back to its own
+// path (ldap, password). The web layer then requires the CSRF token on that
+// POST and hands the token to Begin in the X-CSRF-Token header.
+type FormLogin interface {
+	FormLogin() bool
+}
+
 // ---- dashboard sessions ----
 
 const (

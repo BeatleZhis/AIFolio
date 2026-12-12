@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -20,6 +21,7 @@ import (
 	"github.com/BeatleZhis/AIFolio/internal/auth"
 	"github.com/BeatleZhis/AIFolio/internal/auth/ldap"
 	"github.com/BeatleZhis/AIFolio/internal/auth/oidc"
+	"github.com/BeatleZhis/AIFolio/internal/auth/password"
 	"github.com/BeatleZhis/AIFolio/internal/build"
 	"github.com/BeatleZhis/AIFolio/internal/build/k8sjob"
 	"github.com/BeatleZhis/AIFolio/internal/config"
@@ -88,6 +90,9 @@ func Open(ctx context.Context, o Options) (*App, error) {
 	a.Verifiers = auth.Chain{pat}
 	for _, name := range cfg.Auth.LoginProviders {
 		switch name {
+		case "password":
+			a.Providers = append(a.Providers, &password.Provider{Store: st,
+				MaxFailures: int(cfg.Auth.Password.MaxFailures), LockFor: cfg.Auth.Password.LockFor, Now: o.Now})
 		case "oidc":
 			ocfg := oidc.Config{Issuer: cfg.Auth.OIDC.Issuer, ClientID: cfg.Auth.OIDC.ClientID, ClientSecret: cfg.Auth.OIDC.ClientSecret,
 				Scopes: cfg.Auth.OIDC.Scopes, RoleClaim: cfg.Auth.OIDC.RoleClaim, Audience: cfg.PublicBaseURL + "/mcp",
@@ -199,7 +204,7 @@ func (a *App) Worker() (*worker.Worker, error) {
 	default:
 		// In-process renders: development and tests only, the host is not isolated from the renderer.
 		exec = &build.Local{Transfer: a.Svc.InProcessTransfer(), Options: render.Options{QuartoBin: cfg.Build.QuartoBin,
-			VendorDir: cfg.Build.VendorDir, Timeout: cfg.Build.RenderTimeout, MaxHTML: cfg.Limits.MaxHTMLBytes}}
+			VendorDir: cfg.Build.VendorDir, Wrapper: cfg.Build.Wrapper, Timeout: cfg.Build.RenderTimeout, MaxHTML: cfg.Limits.MaxHTMLBytes}}
 	}
 	return worker.New(worker.Deps{Svc: a.Svc, Store: a.Store, Executor: exec, MaxRunning: cfg.Build.MaxRunning, PollInterval: cfg.Build.PollInterval,
 		TotalDeadline: cfg.Build.TotalDeadline, StagingTTL: cfg.Build.StagingTTL, Log: slog.Default().With("component", "worker")}), nil
@@ -234,6 +239,52 @@ func (a *App) Onboard(ctx context.Context, userID string) (*artifacts.Published,
 	p := &auth.Principal{UserID: userID, Kind: auth.KindAgent, Name: conn.Label, ConnectionID: conn.ID, Via: "system"}
 	return a.Svc.Publish(ctx, artifacts.PublishInput{Principal: p, IdempotencyKey: onboarding.IDempotencyKey,
 		Source: artifacts.Source{Filename: "overview.md", Data: []byte(onboarding.Overview(a.Cfg.PublicBaseURL)), Format: domain.FormatMarkdown}})
+}
+
+// EnsureAccount returns the account with this email or id, creating it when it
+// does not exist yet; a new account gets the welcome document queued. It is the
+// bootstrap behind "token create": an administrator who may mint tokens need
+// not create the account first.
+func (a *App) EnsureAccount(ctx context.Context, idOrEmail, name string) (*domain.User, bool, error) {
+	u, err := a.Accounts.FindUser(ctx, idOrEmail)
+	if err == nil {
+		return u, false, nil
+	}
+	if !domain.IsKind(err, domain.KindNotFound) {
+		return nil, false, err
+	}
+	u, err = a.Accounts.CreateUser(ctx, domain.NormalizeEmail(idOrEmail), name)
+	if err != nil {
+		return nil, false, err
+	}
+	if _, err := a.Onboard(ctx, u.ID); err != nil {
+		return nil, true, fmt.Errorf("account created, but the welcome document could not be queued: %w", err)
+	}
+	return u, true, nil
+}
+
+// EnsureAdmin creates the administrator account the configuration names and
+// keeps its password equal to the configured value: whatever stands behind
+// that value, a Secret usually, is the source of truth. Every API replica
+// runs it at start; it is idempotent, so they may overlap.
+func (a *App) EnsureAdmin(ctx context.Context) error {
+	email, secret := a.Cfg.Auth.BootstrapAdminEmail, a.Cfg.Auth.BootstrapAdminPassword
+	if email == "" {
+		return nil
+	}
+	hash, err := password.Hash(secret)
+	if err != nil {
+		return err
+	}
+	user, _, err := a.EnsureAccount(ctx, email, "Administrator")
+	if err != nil {
+		return err
+	}
+	if err := a.Accounts.SetPassword(ctx, user.ID, hash); err != nil {
+		return err
+	}
+	slog.InfoContext(ctx, "administrator account ensured", "user", user.ID)
+	return nil
 }
 
 // OnboardAll seeds the document for every account that has no artifacts yet,

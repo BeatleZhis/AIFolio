@@ -44,6 +44,8 @@ func New(d Deps) (*Web, error) {
 				return "SSO (OIDC)"
 			case "ldap":
 				return "LDAP"
+			case "password":
+				return "паролю"
 			default:
 				return id
 			}
@@ -84,6 +86,14 @@ func (w *Web) Register(mux *http.ServeMux) {
 			w.begin(res, r, p)
 		})
 		mux.HandleFunc("POST "+p.CallbackPath(), func(res http.ResponseWriter, r *http.Request) {
+			// A form login posts credentials: a foreign site must not be able
+			// to submit them in the user's browser.
+			if fl, ok := p.(auth.FormLogin); ok && fl.FormLogin() {
+				if err := w.d.Sessions.CheckCSRF(r); err != nil {
+					w.fail(res, r, err)
+					return
+				}
+			}
 			w.finish(res, r, p)
 		})
 		if p.CallbackPath() != "/login/"+p.Name() {
@@ -280,6 +290,8 @@ func (w *Web) logout(res http.ResponseWriter, r *http.Request) {
 // begin starts a login flow; next is confined to site-relative paths.
 func (w *Web) begin(res http.ResponseWriter, r *http.Request, p auth.LoginProvider) {
 	next := sanitizeNext(r.URL.Query().Get("next"))
+	// The form providers embed this token; their callback checks it.
+	r.Header.Set("X-CSRF-Token", w.d.Sessions.EnsureCSRF(res, r))
 	if err := p.Begin(res, r, next); err != nil {
 		slog.ErrorContext(r.Context(), "login failed", "provider", p.Name(), "err", err)
 		w.fail(res, r, domain.E(domain.KindUnauthorized, "не удалось начать вход через %s", p.Name()))

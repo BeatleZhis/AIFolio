@@ -1,0 +1,64 @@
+AIFolio {{ .Chart.AppVersion }} установлен в пространство имён {{ .Release.Namespace }}.
+Режим: {{ include "aifolio.mode" . }}.
+
+Проверка:
+{{- if eq (include "aifolio.mode" .) "single" }}
+  kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "aifolio.fullname" . }}
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "aifolio.fullname" . }}
+{{- else }}
+  kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "aifolio.fullname" . }}-api
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "aifolio.fullname" . }}-worker
+{{- end }}
+
+Секреты приложения:
+{{- if .Values.secrets.externalSecret.enabled }}
+  ExternalSecret {{ include "aifolio.envSecretName" . }} читает {{ .Values.secrets.externalSecret.remoteKey }}
+  из хранилища {{ .Values.secrets.externalSecret.secretStore.kind }}/{{ .Values.secrets.externalSecret.secretStore.name }}.
+{{- else if .Values.secrets.existingSecret }}
+  Secret {{ .Values.secrets.existingSecret }} должен существовать до первого запуска.
+{{- else }}
+  не нужны: вход в дашборд выключен, секретов у этого режима нет.
+{{- end }}
+{{- if eq (include "aifolio.mode" .) "single" }}
+{{- if .Values.single.persistence.enabled }}
+Данные: PVC {{ include "aifolio.fullname" . }}-data ({{ .Values.single.persistence.size }}). Один под, без отказоустойчивости.
+{{- else }}
+ВНИМАНИЕ: том не подключён, при перезапуске пода все данные пропадут.
+{{- end }}
+Переход в режим cluster переносит данные из SQLite в PostgreSQL; инструмента миграции нет.
+{{- else }}
+База данных: {{ if .Values.cluster.postgres.enabled }}кластер {{ include "aifolio.fullname" . }}-pg (строка подключения из его Secret {{ include "aifolio.fullname" . }}-pg-app){{ else }}внешняя{{ end }}.
+{{- end }}
+{{- if .Values.ingress.enabled }}
+Вход (Ingress): https://{{ .Values.hosts.app }} и https://{{ .Values.hosts.reader }}
+{{- end }}
+{{- if .Values.httpRoute.enabled }}
+Вход (HTTPRoute): https://{{ .Values.hosts.app }} и https://{{ .Values.hosts.reader }}
+{{- end }}
+{{- if and (not .Values.ingress.enabled) (not .Values.httpRoute.enabled) }}
+Ingress и HTTPRoute выключены: сервис доступен только внутри кластера
+по адресу http://{{ include "aifolio.fullname" . }}-api.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}.
+{{- end }}
+
+{{- if has "password" .Values.auth.loginProviders }}
+Вход в дашборд — по паролю: https://{{ .Values.hosts.app }}/login/password
+  Пароль аккаунта задаёт администратор (без эха на экране):
+    read -rs AIFOLIO_PASSWORD
+    kubectl -n {{ .Release.Namespace }} exec -i deploy/{{ include "aifolio.fullname" . }}{{ if ne (include "aifolio.mode" .) "single" }}-api{{ end }} -- {{ if eq (include "aifolio.mode" .) "single" }}/usr/local/bin{{ else }}{{ end }}/aifolio user set-password --email <email> --password-stdin <<< "$AIFOLIO_PASSWORD"
+{{- end }}
+{{- if .Values.auth.admin.enabled }}
+Администратор {{ .Values.auth.admin.email }} создаётся при старте сервиса.
+{{- if .Values.auth.admin.existingSecret }}
+  Пароль: kubectl -n {{ .Release.Namespace }} get secret {{ .Values.auth.admin.existingSecret }} -o jsonpath='{.data.password}' | base64 -d; echo
+{{- else }}
+  Пароль задан прямо в values (auth.admin.password): это только для разработки.
+{{- end }}
+{{- if not (has "password" .Values.auth.loginProviders) }}
+  Вход по паролю выключен: добавьте "password" в auth.loginProviders, чтобы войти в дашборд.
+{{- end }}
+{{- end }}
+
+Первый токен для агента:
+  POD=deploy/{{ include "aifolio.fullname" . }}{{ if ne (include "aifolio.mode" .) "single" }}-api{{ end }}
+  kubectl -n {{ .Release.Namespace }} exec $POD -- /aifolio user create --email <email>
+  kubectl -n {{ .Release.Namespace }} exec $POD -- /aifolio token create --email <email> --label <name>

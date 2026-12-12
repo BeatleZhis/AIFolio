@@ -1,0 +1,67 @@
+{{- if eq (include "aifolio.mode" .) "cluster" }}
+{{- $fullname := include "aifolio.fullname" . -}}
+{{- $validate := include "aifolio.validate" . -}}
+{{- $w := .Values.cluster.worker -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-worker
+  labels:
+    {{- include "aifolio.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  # The queue hands each build to exactly one worker through compare-and-set,
+  # so a second replica only adds render throughput.
+  replicas: {{ $w.replicas }}
+  selector:
+    matchLabels:
+      {{- include "aifolio.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: worker
+  template:
+    metadata:
+      labels:
+        {{- include "aifolio.labels" . | nindent 8 }}
+        app.kubernetes.io/component: worker
+        {{- with $w.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with $w.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- if .Values.cluster.rbac.create }}
+      serviceAccountName: {{ $fullname }}-worker
+      {{- end }}
+      # The worker talks to the Kubernetes API to create render Jobs.
+      automountServiceAccountToken: true
+      {{- with (include "aifolio.imagePullSecrets" .) }}
+      imagePullSecrets:
+        {{- . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      initContainers:
+        {{- include "aifolio.migrate" (dict "root" $ "image" (include "aifolio.runtimeImage" .) "mounts" (toYaml ($w.extraVolumeMounts | default list))) | nindent 8 }}
+      containers:
+        - name: worker
+          image: {{ include "aifolio.runtimeImage" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["worker"]
+          {{- include "aifolio.envFrom" . | nindent 10 }}
+          {{- include "aifolio.postgresEnv" . | nindent 10 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml $w.resources | nindent 12 }}
+          {{- with $w.extraVolumeMounts }}
+          volumeMounts:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      {{- with $w.extraVolumes }}
+      volumes:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- include "aifolio.scheduling" $w | nindent 6 }}
+{{- end }}

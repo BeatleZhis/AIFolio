@@ -1,0 +1,30 @@
+{{- if and (eq (include "aifolio.mode" .) "cluster") .Values.cluster.postgres.enabled }}
+{{- $p := .Values.cluster.postgres -}}
+{{- /* The application reads the connection string from the cluster's own
+       "<name>-app" Secret, so the database password never leaves CloudNativePG. */ -}}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ include "aifolio.fullname" . }}-pg
+  labels:
+    {{- include "aifolio.labels" . | nindent 4 }}
+spec:
+  instances: {{ $p.instances }}
+  enableSuperuserAccess: false
+  {{- with $p.storageClass }}
+  storage:
+    storageClass: {{ . | quote }}
+    size: {{ $p.storage }}
+  {{- else }}
+  storage:
+    size: {{ $p.storage }}
+  {{- end }}
+  bootstrap:
+    initdb:
+      database: {{ $p.database }}
+      owner: {{ $p.owner | default $p.database }}
+  {{- with $p.backup }}
+  backup:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}

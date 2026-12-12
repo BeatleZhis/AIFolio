@@ -1,0 +1,69 @@
+# Mode "cluster" with everything on: the bundled PostgreSQL cluster, secrets
+# from External Secrets Operator, a Kubernetes Ingress and HTTPRoutes behind
+# a Gateway.
+#
+#   helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
+#     --version 0.1.1 --namespace aifolio --create-namespace -f cluster.yaml
+mode: cluster
+
+hosts:
+  app: aifolio.example.com
+  reader: read.aifolio.example.com
+
+cluster:
+  postgres:
+    enabled: true
+    backup:
+      barmanObjectStore:
+        destinationPath: s3://aifolio-backups/postgres
+        endpointURL: http://minio.minio.svc:9000
+        wal:
+          compression: gzip
+      retentionPolicy: 14d
+
+secrets:
+  externalSecret:
+    enabled: true
+    secretStore:
+      kind: ClusterSecretStore
+      name: vault
+    remoteKey: applications/aifolio
+    keys:
+      - TRANSFER_SECRET
+      - AUTH_SESSION_SECRET
+      - BLOB_S3_ACCESS_KEY
+      - BLOB_S3_SECRET_KEY
+      - OIDC_CLIENT_SECRET
+    imagePullSecret:
+      enabled: true
+
+auth:
+  loginProviders: [oidc]
+  adminEmails: [admin@example.com]
+  oidc:
+    issuer: https://idp.example.com/realms/aifolio
+    clientId: aifolio
+
+ingress:
+  enabled: true
+  className: nginx
+  tls:
+    - secretName: aifolio-tls
+      hosts: [aifolio.example.com, read.aifolio.example.com]
+
+httpRoute:
+  enabled: true
+  parentRefs:
+    - name: edge
+      namespace: gateways
+      sectionName: https
+  gateway:
+    create: true
+    className: nginx
+    tlsSecretName: aifolio-tls
+
+networkPolicy:
+  gatewayNamespace: gateways
+
+serviceMonitor:
+  enabled: true

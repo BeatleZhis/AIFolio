@@ -23,6 +23,9 @@ AIFOLIO_AUTH_SESSION_SECRET="$(openssl rand -hex 32)" go run ./cmd/aifolio serve
 docker build --target runtime  -t aifolio:dev .          # API, worker, CLI (distroless); нужен BuildKit
 docker build --target renderer -t aifolio-renderer:dev . # то же + Quarto, vendor-ассеты, seccomp-обёртка
 kubectl kustomize deploy/k8s                             # проверка манифестов без кластера
+
+# Helm-чарт: рендер во всех сочетаниях и строгая проверка по схемам Kubernetes и CRD
+deploy/helm/test-render.sh && deploy/helm/validate-schemas.sh
 ```
 
 Если в песочнице нет записи в кэш Go, направьте `GOMODCACHE`/`GOCACHE`/`GOPATH` в доступный каталог — поведение команды не меняется.
@@ -49,6 +52,9 @@ kubectl kustomize deploy/k8s                             # проверка ма
 | `internal/accounts` | Пользователи, внешние identity, подключения (PAT/OAuth/системное) |
 | `internal/onboarding` | Встроенный документ «Знакомство с AIFolio» |
 | `tools/vendor` | Скачивание закреплённых JS-ассетов при сборке образа |
+| `deploy/helm` | Helm-чарт `aifolio-chart`: режимы `single` и `cluster`, примеры values, проверки рендера и схем |
+| `deploy/k8s` | Kustomize-набор для быстрой проверки без чарта |
+| `.github/workflows` | `images` — сборка и публикация образов; `chart` — проверка и публикация чарта |
 
 Поток: `api` (аутентификация) → `mcpserver` или JSON → `artifacts.Service` → `store`; `worker` забирает сборку → исполнитель → `render` → transfer-эндпоинты → переключение `published_build`.
 
@@ -62,9 +68,9 @@ kubectl kustomize deploy/k8s                             # проверка ма
 
 **Документы — недоверенный ввод.** Всё, что попадает в `render.Normalize` и `render.Standalone`, проверяется намеренно: запрет исполняемых ячеек, внешних ресурсов, `iframe` и форм. Новый формат или новая возможность рендера не должны ослаблять эти проверки и CSP reader'а (`internal/web/reader.go`). Контейнер рендера не получает ни токенов, ни ServiceAccount token — только capability одной сборки.
 
-**Секреты.** Токены хранятся хэшами, значения печатаются один раз. Ничего секретного — в логи, ошибки и тестовые фикстуры. Dev-вход (`AIFOLIO_DEV_LOGIN_EMAIL`) разрешён только на loopback — эту проверку не убирайте.
+**Секреты.** Токены хранятся хэшами, значения печатаются один раз. Пароли встроенного входа — PBKDF2-HMAC-SHA256 (600 000 раундов, стандартная библиотека) в отдельной таблице `user_passwords`: ни один запрос пользователей их не читает. Отказ входа — результат транзакции, а не её ошибка: счётчик неудач должен коммититься, иначе аккаунт никогда не заблокируется. Для неизвестного аккаунта и аккаунта без пароля хэш всё равно проверяется (фиктивный), чтобы время ответа ничего не выдавало. Ничего секретного — в логи, ошибки и тестовые фикстуры. Dev-вход (`AIFOLIO_DEV_LOGIN_EMAIL`) разрешён только на loopback — эту проверку не убирайте.
 
-**Веб.** `http.ServeMux` принимает один метод на шаблон: `GET` и `HEAD` регистрируются отдельно. Каждый POST дашборда идёт через сессионную проверку и CSRF. Страницы, которые рендерит сам сервис, получают заголовки из `securityHeaders`.
+**Веб.** Провайдеры входа формой (`ldap`, `password`) помечены `auth.FormLogin`: веб-слой передаёт им CSRF-токен в `X-CSRF-Token` и требует его на POST. `http.ServeMux` принимает один метод на шаблон: `GET` и `HEAD` регистрируются отдельно. Каждый POST дашборда идёт через сессионную проверку и CSRF. Страницы, которые рендерит сам сервис, получают заголовки из `securityHeaders`.
 
 **Тесты.** Сквозной сценарий — `internal/app/app_test.go` (`newHarness`: SQLite во временном каталоге, диск-блобы, поддельный `quarto`, `h.settle` прокручивает worker). Меняете сценарий публикации — добавьте случай туда; меняете SQL — в `internal/store/store_test.go`; меняете проверки рендера — в `internal/render`.
 
@@ -76,7 +82,8 @@ kubectl kustomize deploy/k8s                             # проверка ма
 - Страница весит 9–12 МБ: в неё встраиваются Plotly, Vega и MathJax из `deploy/renderer/vendor.lock.json`. Контрольные суммы Quarto берите из `checksums.txt` релиза, не переписывайте вручную.
 - `render.Run` сам находит `/opt/vendor` в образе; вне образа задайте `AIFOLIO_BUILD_VENDOR_DIR`.
 - Образы публикует workflow `images`: ветки `dev**` — тег с полным хэшем коммита, тег `vX.Y.Z` — `X.Y.Z` и `latest`. Пакеты называются строчными: `ghcr.io/beatlezhis/aifolio` и `ghcr.io/beatlezhis/aifolio-renderer`. Dockerfile требует BuildKit: стадия сборки кросс-компилирует Go на машине сборки, чтобы мультиархитектурная сборка не шла под эмуляцией.
-- Манифесты k8s проверены только сборкой kustomize, кластером — нет.
+- Чарт называется `aifolio-chart` и публикуется в `ghcr.io/beatlezhis/aifolio-chart`: имя должно совпадать с последним сегментом пути OCI, а `beatlezhis/aifolio` уже занято образами. `version` в `Chart.yaml` обязана равняться тегу релиза, иначе публикация отказывает. Helm 4 публикует только архивы (`.tgz`). Секретные значения в values не появляются никогда: либо `ExternalSecret`, либо `secrets.existingSecret`. External Secrets Operator v2 обслуживает только `external-secrets.io/v1` (проверено на живом кластере: `v1beta1` там `served=false`). ingress-nginx отклоняет `configuration-snippet` по умолчанию. Образ запускается через `ENTRYPOINT /aifolio`: в Kubernetes передавайте подкоманду через `args`, а не `command` (`command` заменяет ENTRYPOINT — на живом кластере это даёт `executable file not found`). В образе runtime бинарник лежит вне `PATH`, поэтому манифест Job'а обращается к нему по абсолютному пути. Топологию задаёт один переключатель `mode`: `single` — один под (`serve --worker`, renderer-образ, PVC), `cluster` — API, worker и Job'ы (Postgres + S3). Не добавляйте флажки, порождающие третью топологию: свободная комбинация «SQLite + отдельный worker» уже один раз дала нерабочую конфигурацию. Изменение шаблона проверяйте обоими скриптами из `deploy/helm`, а перед релизом — серверным `--dry-run=server` на живом кластере: отступ метки и замену ENTRYPOINT ловит только он.
+- В режиме `single` Quarto запускается через обёртку `BUILD_WRAPPER` (по умолчанию `offline`), если она есть в `PATH`: тот же seccomp-фильтр, что у Job'ов. У renderer-образа `ENTRYPOINT offline aifolio` — обёртка режет сеть всему процессу, поэтому одноподовый Deployment подменяет ENTRYPOINT на `/usr/local/bin/aifolio`: иначе API падает с `listen: socket: permission denied`. Рендер идёт в том же процессе, поэтому поду нужен emptyDir на `/tmp`: корень read-only, иначе сборка падает с `could not create a work directory`. Однопроцессная передача не проверяет capability-токен (`claimedBuild`): воркер уже занял сборку через очередь, поэтому режиму `single` не нужен `TRANSFER_SECRET`; HTTP-эндпоинты при пустом секрете по-прежнему отказывают любому токену. Проверено установкой в кластере: PVC на NFS, публикация с рендером, перезапуск пода с сохранением данных. Переход `single → cluster` переносит данные из SQLite в PostgreSQL, инструмента миграции нет — это предупреждение в документации, а не задача.
 
 ## Agent skills
 

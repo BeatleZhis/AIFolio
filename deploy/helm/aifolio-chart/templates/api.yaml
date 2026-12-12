@@ -1,0 +1,90 @@
+{{- if eq (include "aifolio.mode" .) "cluster" }}
+{{- $fullname := include "aifolio.fullname" . -}}
+{{- $validate := include "aifolio.validate" . -}}
+{{- $a := .Values.cluster.api -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}-api
+  labels:
+    {{- include "aifolio.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+  {{- with $a.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  replicas: {{ $a.replicas }}
+  selector:
+    matchLabels:
+      {{- include "aifolio.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: api
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        {{- include "aifolio.labels" . | nindent 8 }}
+        app.kubernetes.io/component: api
+        {{- with $a.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        # A settings change rolls the pods instead of leaving them stale.
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with $a.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      # The API needs no Kubernetes access; only the worker creates Jobs.
+      automountServiceAccountToken: false
+      {{- with (include "aifolio.imagePullSecrets" .) }}
+      imagePullSecrets:
+        {{- . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      initContainers:
+        {{- include "aifolio.migrate" (dict "root" $ "image" (include "aifolio.runtimeImage" .) "mounts" (toYaml ($a.extraVolumeMounts | default list))) | nindent 8 }}
+      containers:
+        - name: api
+          image: {{ include "aifolio.runtimeImage" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["serve"]
+          {{- with (include "aifolio.authEnv" .) }}
+          env:
+            {{- . | trim | nindent 12 }}
+          {{- end }}
+          {{- include "aifolio.envFrom" . | nindent 10 }}
+          {{- include "aifolio.postgresEnv" . | nindent 10 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          resources:
+            {{- toYaml $a.resources | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.port }}
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+          {{- with $a.extraVolumeMounts }}
+          volumeMounts:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      {{- with $a.extraVolumes }}
+      volumes:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- include "aifolio.scheduling" $a | nindent 6 }}
+{{- end }}

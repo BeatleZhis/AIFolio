@@ -228,3 +228,44 @@ func TestRun(t *testing.T) {
 		t.Fatal("a raw page is not a renderable package")
 	}
 }
+
+// Where the wrapper is on PATH, Quarto runs under it; otherwise it runs as is.
+func TestRunUsesTheOfflineWrapperWhenPresent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stub")
+	}
+	dir := t.TempDir()
+	pkg, err := Normalize("a.md", []byte("# Hi\n"), limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{QuartoBin: filepath.Join(dir, "quarto"), Timeout: time.Minute, MaxHTML: limits.MaxHTML}
+	script := "#!/bin/sh\nprintf '<!DOCTYPE html><html><head><title>t</title></head><body><p>ok</p></body></html>' > index.html\n"
+	if err := os.WriteFile(opts.QuartoBin, []byte(script), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(dir, "wrapped")
+	// A wrapper that records the call and then runs the command it was given.
+	wrapper := "#!/bin/sh\ntouch \"" + marker + "\"\nexec \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "offline"), []byte(wrapper), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("HOME", dir) // the renderer sets HOME=/tmp for Quarto; keep the test hermetic
+
+	opts.Wrapper = "offline"
+	if _, err := Run(context.Background(), filepath.Join(dir, "w1"), pkg, opts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		t.Fatal("the wrapper was on PATH but did not run")
+	}
+	os.Remove(marker)
+	opts.Wrapper = "not-installed"
+	if _, err := Run(context.Background(), filepath.Join(dir, "w2"), pkg, opts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("an absent wrapper must not be invented")
+	}
+}

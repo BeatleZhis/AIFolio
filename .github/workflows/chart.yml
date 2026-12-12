@@ -1,0 +1,52 @@
+# Lints, renders and schema-validates the Helm chart on every branch, and
+# publishes it to GitHub Packages as an OCI artifact on a release tag.
+# The chart's version must equal the tag: one release, one chart, one set of images.
+name: chart
+
+on:
+  push:
+    branches: ["dev**"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  chart:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Lint and render
+        run: deploy/helm/test-render.sh
+
+      - name: Validate against Kubernetes and CRD schemas
+        run: deploy/helm/validate-schemas.sh
+
+      - name: Publish to ghcr.io
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF_NAME: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          set -euo pipefail
+          version="${REF_NAME#v}"
+          chart=deploy/helm/aifolio-chart
+          got=$(sed -n 's/^version: //p' "$chart/Chart.yaml")
+          if [ "$got" != "$version" ]; then
+            echo "Chart.yaml says $got, the tag says $version: bump Chart.yaml (version and appVersion) for the release" >&2
+            exit 1
+          fi
+          repo=$(echo "$REPOSITORY" | tr '[:upper:]' '[:lower:]')
+          echo "$GITHUB_TOKEN" | helm registry login ghcr.io -u "$ACTOR" --password-stdin
+          # Helm 4 pushes archives only, never a chart directory.
+          helm package "$chart" --destination "$RUNNER_TEMP" > /dev/null
+          helm push "$RUNNER_TEMP/aifolio-chart-$version.tgz" "oci://ghcr.io/$repo-chart"
+          # What a cluster will pull is what was just pushed.
+          mkdir -p "$RUNNER_TEMP/pulled"
+          helm pull "oci://ghcr.io/$repo-chart" --version "$version" --destination "$RUNNER_TEMP/pulled" > /dev/null
+          helm show chart "$RUNNER_TEMP/pulled/aifolio-chart-$version.tgz" | grep -E '^(name|version|appVersion):'

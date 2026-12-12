@@ -189,6 +189,17 @@ var migrations = []struct {
 	stmts   []string
 }{
 	{1, splitStmts(schema)},
+	// The built-in password login keeps its hashes in a table of their own:
+	// no query that lists or loads users ever touches them.
+	{2, splitStmts(`
+CREATE TABLE IF NOT EXISTS user_passwords (
+	user_id TEXT NOT NULL PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+	hash TEXT NOT NULL,
+	failed_attempts INTEGER NOT NULL DEFAULT 0,
+	locked_until BIGINT NOT NULL DEFAULT 0,
+	updated_at BIGINT NOT NULL
+);
+`)},
 }
 
 func splitStmts(raw string) []string {

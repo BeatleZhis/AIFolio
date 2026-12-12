@@ -45,6 +45,9 @@ const (
 
 	// binary is the single executable every container in the pod runs.
 	binary = "aifolio"
+	// binaryPath is the same executable in the runtime image, which keeps it
+	// off PATH: the transfer containers address it absolutely.
+	binaryPath = "/aifolio"
 	// renderWrapper is the seccomp wrapper of the renderer image: it closes the
 	// network for Quarto before handing over to the binary.
 	renderWrapper = "offline"
@@ -103,7 +106,7 @@ func JobManifest(job build.Job, o Options) (*batchv1.Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	fetch, err := transferContainer("fetch", []string{binary, "transfer", "fetch"}, job, o)
+	fetch, err := transferContainer("fetch", []string{binaryPath, "transfer", "fetch"}, job, o)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +114,7 @@ func JobManifest(job build.Job, o Options) (*batchv1.Job, error) {
 	if err != nil {
 		return nil, err
 	}
-	upload, err := transferContainer("upload", []string{binary, "transfer", "upload"}, job, o)
+	upload, err := transferContainer("upload", []string{binaryPath, "transfer", "upload"}, job, o)
 	if err != nil {
 		return nil, err
 	}

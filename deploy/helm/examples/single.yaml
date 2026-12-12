@@ -1,0 +1,60 @@
+# Mode "single" with everything around it: a PVC for the data, dashboard
+# login through an identity provider, secrets from External Secrets Operator,
+# an Ingress and HTTPRoutes.
+#
+#   helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
+#     --version 0.1.1 --namespace aifolio --create-namespace -f single.yaml
+mode: single
+
+hosts:
+  app: aifolio.example.com
+  reader: read.aifolio.example.com
+
+single:
+  persistence:
+    storageClass: longhorn
+    size: 20Gi
+
+# The built-in password login for people, and an administrator created at
+# startup whose password lives in the Secret "aifolio-admin".
+auth:
+  loginProviders: [password, oidc]
+  admin:
+    enabled: true
+    email: admin@example.com
+    existingSecret: aifolio-admin
+  adminEmails: [admin@example.com]
+  oidc:
+    issuer: https://idp.example.com/realms/aifolio
+    clientId: aifolio
+
+secrets:
+  externalSecret:
+    enabled: true
+    secretStore:
+      kind: ClusterSecretStore
+      name: vault
+    remoteKey: applications/aifolio
+    keys:
+      - AUTH_SESSION_SECRET
+      - OIDC_CLIENT_SECRET
+
+ingress:
+  enabled: true
+  className: nginx
+  tls:
+    - secretName: aifolio-tls
+      hosts: [aifolio.example.com, read.aifolio.example.com]
+
+httpRoute:
+  enabled: true
+  parentRefs:
+    - name: edge
+      namespace: gateways
+      sectionName: https
+
+networkPolicy:
+  gatewayNamespace: gateways
+
+serviceMonitor:
+  enabled: true
