@@ -767,3 +767,29 @@ func TestCSRFTokenSurvivesOtherPages(t *testing.T) {
 		h.t.Fatalf("the form's token no longer passes: %d, want 401 (a refused login, not a refused token)", status)
 	}
 }
+
+// Every published page gets the colour scheme switch at serve time, whatever
+// rendered it, and the sandbox that confines the page stays as it was.
+func TestReaderCarriesTheThemeSwitch(t *testing.T) {
+	h := newHarness(t)
+	res, rpcErr := h.tool("publish_artifact", h.publishArgs("theme", "# A page\n\nText with [a link](https://example.com).\n"))
+	if rpcErr != nil {
+		h.t.Fatal(rpcErr)
+	}
+	out := h.decode(res)
+	if got := h.settle(out.Build.BuildID); got.Status != domain.BuildSucceeded {
+		h.t.Fatalf("build: %s (%s)", got.Status, got.Error)
+	}
+	status, head, body := h.do("GET", "/d/"+out.Artifact.ArtifactID+"/", "", nil, nil)
+	if status != http.StatusOK {
+		h.t.Fatalf("reader: %d", status)
+	}
+	for _, want := range []string{"<style id=\"aifolio-theme\">", "id=\"aifolio-theme-toggle\"", "prefers-color-scheme", "data-bs-theme"} {
+		if !strings.Contains(body, want) {
+			h.t.Fatalf("the page lacks %s", want)
+		}
+	}
+	if csp := head.Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox allow-scripts") || strings.Contains(csp, "allow-same-origin") {
+		h.t.Fatalf("the page is not confined the way it was: %s", csp)
+	}
+}
