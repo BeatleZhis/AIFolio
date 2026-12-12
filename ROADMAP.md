@@ -15,7 +15,7 @@
 
 ## v0.2 — эксплуатационная готовность
 
-Цель: сервис можно оставить в кластере без присмотра. Задачи этапа — [#1](https://github.com/BeatleZhis/AIFolio/issues/1)–[#11](https://github.com/BeatleZhis/AIFolio/issues/11).
+Цель: сервис можно оставить в кластере без присмотра. Задачи этапа — [#1](https://github.com/BeatleZhis/AIFolio/issues/1)–[#12](https://github.com/BeatleZhis/AIFolio/issues/12).
 
 - **Лимит хранимых ревизий** — сделано, [#1](https://github.com/BeatleZhis/AIFolio/issues/1). Последние N ревизий и публикуемая хранят содержимое, остальные освобождают место.
 - **Проход обслуживания** — [#8](https://github.com/BeatleZhis/AIFolio/issues/8). Тела ошибочных сборок старше 7 дней удаляются, удалённые артефакты стираются окончательно через 30 дней, сироты в blob-сторе подбираются. Приёмка: после чистки бакет уменьшается, публикуемая ревизия никогда не остаётся без тела.
@@ -23,11 +23,12 @@
 - **Дашборд Grafana** — [#10](https://github.com/BeatleZhis/AIFolio/issues/10). Готовый дашборд по метрикам: очередь и возраст сборок, длительность и исходы рендера, отказы и ошибки, размер страниц — с порогами, по которым видно, что рендер «встал». Поставляется с helm-чартом и подключается к Grafana через провижининг.
 - **Аудит** — [#9](https://github.com/BeatleZhis/AIFolio/issues/9). Кто удалил, откатил, отозвал токен, выдал шер: таблица `audit_log` и страница в дашборде, срок хранения задаётся.
 - **Ограничение частоты** — [#3](https://github.com/BeatleZhis/AIFolio/issues/3). Фиксированное окно для входа, `/mcp`, `/api` — в БД, чтобы работать при нескольких репликах.
-- **CI** — [#4](https://github.com/BeatleZhis/AIFolio/issues/4). GitHub Actions: `build/vet/test`, `gofmt`, сборка обоих образов и публикация в ghcr по тегу; интеграционные тесты на runner с Docker.
+- **CI** — [#4](https://github.com/BeatleZhis/AIFolio/issues/4). GitHub Actions: `build/vet/test`, `gofmt`; интеграционные тесты на runner с Docker. Образы — отдельной задачей.
+- **Образы Docker** — [#12](https://github.com/BeatleZhis/AIFolio/issues/12). Воспроизводимая сборка runtime и renderer под linux/amd64 и linux/arm64, версия из тега Git, OCI-метки, публикация в ghcr по тегу, дымовая проверка перед публикацией.
 - **Helm-чарт** — [#7](https://github.com/BeatleZhis/AIFolio/issues/7). Чарт для Argo CD: API, worker, RBAC, NetworkPolicy, ingress; CNPG-кластер и External Secret включаются флагами; образы закрепляются тегом или digest; миграции остаются initContainer'ом, чтобы sync не зависел от одноразовых Job. Kustomize остаётся для быстрой проверки.
 - **Резервное копирование** — [#6](https://github.com/BeatleZhis/AIFolio/issues/6). Команда проверки целостности (сверяет ссылки публикуемых ревизий с телами) и runbook восстановления «база + бакет».
 - **Стенд compose** — [#5](https://github.com/BeatleZhis/AIFolio/issues/5). Стек поднимается одной командой с рабочей инициализацией бакета; публикация → рендер → reader проверены.
-- **Проверка в кластере** — [#11](https://github.com/BeatleZhis/AIFolio/issues/11), для человека. Чарт применяется через Argo CD: Jobs под `restricted` Pod Security, NetworkPolicy, RBAC.
+- **Проверка в кластере** — [#11](https://github.com/BeatleZhis/AIFolio/issues/11), для человека; ждёт helm-чарт (#7) и образы (#12). Чарт применяется через Argo CD: Jobs под `restricted` Pod Security, NetworkPolicy, RBAC.
 
 ## v0.3 — совместная работа
 
