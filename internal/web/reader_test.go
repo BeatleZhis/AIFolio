@@ -1,6 +1,9 @@
 package web
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -47,5 +50,31 @@ func TestReaderSandboxIsPinned(t *testing.T) {
 		"frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'"
 	if got := readerHeaders["Content-Security-Policy"]; got != want {
 		t.Fatalf("the reader sandbox changed:\n got %s\nwant %s", got, want)
+	}
+}
+
+// The dashboard admits exactly one script, by hash: the one on the page.
+// Inline handlers never run there, so the delete confirmation is carried by
+// that script and a data attribute, not by onsubmit.
+func TestDashboardAdmitsExactlyItsOwnScript(t *testing.T) {
+	page := withDashboardScript(layout)
+	if n := strings.Count(page, dashboardJS); n != 1 {
+		t.Fatalf("the script is on the page %d times", n)
+	}
+	sum := sha256.Sum256([]byte(dashboardJS))
+	want := "sha256-" + base64.StdEncoding.EncodeToString(sum[:])
+	if dashboardScriptHash != want {
+		t.Fatalf("hash %s, want %s", dashboardScriptHash, want)
+	}
+	h := http.Header{}
+	(&Web{}).securityHeaders(h)
+	csp := h.Get("Content-Security-Policy")
+	if !strings.Contains(csp, "script-src '"+want+"'") || strings.Contains(csp, "unsafe-inline'; form-action") && strings.Contains(csp, "script-src 'unsafe-inline") {
+		t.Fatalf("the CSP does not pin the script to its hash: %s", csp)
+	}
+	for _, banned := range []string{"script-src 'unsafe-inline'", "onsubmit=", "onclick="} {
+		if strings.Contains(detailTmpl, banned) {
+			t.Fatalf("the artifact page carries an inline handler: %s", banned)
+		}
 	}
 }
