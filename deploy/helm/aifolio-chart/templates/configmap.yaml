@@ -8,7 +8,14 @@
 {{- with .Values.hosts.reader -}}{{ $_ := set $cfg "AIFOLIO_PUBLIC_HOSTS" . -}}{{- end -}}
 {{- $_ := set $cfg "AIFOLIO_LISTEN_ADDR" (printf ":%d" (int .Values.service.port)) -}}
 {{- with .Values.auth.loginProviders -}}{{ $_ := set $cfg "AIFOLIO_AUTH_LOGIN_PROVIDERS" (join "," .) -}}{{- end -}}
-{{- with .Values.auth.adminEmails -}}{{ $_ := set $cfg "AIFOLIO_AUTH_ADMIN_EMAILS" (join "," .) -}}{{- end -}}
+{{- /* The bootstrap administrator is an administrator: it is listed as one. */ -}}
+{{- $admins := .Values.auth.adminEmails | default list -}}
+{{- if and .Values.auth.admin.enabled (not (has .Values.auth.admin.email $admins)) -}}{{- $admins = append $admins .Values.auth.admin.email -}}{{- end -}}
+{{- with $admins -}}{{ $_ := set $cfg "AIFOLIO_AUTH_ADMIN_EMAILS" (join "," .) -}}{{- end -}}
+{{- if has "password" .Values.auth.loginProviders -}}
+{{- $_ := set $cfg "AIFOLIO_AUTH_PASSWORD_MAX_FAILURES" (.Values.auth.password.maxFailures | toString) -}}
+{{- $_ := set $cfg "AIFOLIO_AUTH_PASSWORD_LOCK_FOR" (.Values.auth.password.lockFor | toString) -}}
+{{- end -}}
 {{- $_ := set $cfg "AIFOLIO_AUTH_SESSION_TTL" (.Values.auth.sessionTTL | toString) -}}
 {{- with .Values.auth.oidc.issuer -}}{{ $_ := set $cfg "AIFOLIO_OIDC_ISSUER" . -}}{{- end -}}
 {{- with .Values.auth.oidc.clientId -}}{{ $_ := set $cfg "AIFOLIO_OIDC_CLIENT_ID" . -}}{{- end -}}

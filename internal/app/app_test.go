@@ -7,12 +7,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/BeatleZhis/AIFolio/internal/auth/password"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -585,4 +589,152 @@ func titles(list []artifacts.ArtifactInfo) []string {
 		out[i] = a.Title
 	}
 	return out
+}
+
+// browser returns a client that keeps cookies, as a browser does.
+func (h *harness) browser() *http.Client {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+// send makes a request with a form body and returns the status, headers and body.
+func (h *harness) send(c *http.Client, method, p string, form url.Values) (int, http.Header, string) {
+	h.t.Helper()
+	var rd io.Reader
+	if form != nil {
+		rd = strings.NewReader(form.Encode())
+	}
+	req, err := http.NewRequest(method, h.server.URL+p, rd)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if form != nil {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	}
+	res, err := c.Do(req)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	data, _ := io.ReadAll(res.Body)
+	return res.StatusCode, res.Header, string(data)
+}
+
+// hiddenValue reads a hidden input of a form.
+func hiddenValue(body, name string) string {
+	m := regexp.MustCompile(`name="` + regexp.QuoteMeta(name) + `" value="([^"]+)"`).FindStringSubmatch(body)
+	if len(m) != 2 {
+		return ""
+	}
+	return m[1]
+}
+
+func TestPasswordLogin(t *testing.T) {
+	const secret = "correct horse battery staple"
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.Auth.LoginProviders = []string{"password"}
+		c.Auth.Password = config.PasswordConfig{MaxFailures: 2, LockFor: 600 * time.Millisecond}
+	})
+	ctx := context.Background()
+	u, _, err := h.app.EnsureAccount(ctx, "bob@example.com", "Bob")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	hash, err := password.Hash(secret)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if err := h.app.Accounts.SetPassword(ctx, u.ID, hash); err != nil {
+		h.t.Fatal(err)
+	}
+	if status, _, body := h.do("GET", "/login", "", nil, nil); status != http.StatusOK || !strings.Contains(body, "/login/password") {
+		h.t.Fatalf("the login page does not offer the password login: %d", status)
+	}
+	b := h.browser()
+	status, _, form := h.send(b, "GET", "/login/password", nil)
+	csrf := hiddenValue(form, "_csrf")
+	if status != http.StatusOK || csrf == "" {
+		h.t.Fatalf("the form or its token is missing: %d", status)
+	}
+	// A foreign site must not be able to post this form for the user.
+	status, _, _ = h.send(b, "POST", "/login/password", url.Values{"email": {"bob@example.com"}, "password": {secret}})
+	if status != http.StatusForbidden {
+		h.t.Fatalf("without the token: %d, want 403", status)
+	}
+	login := func(email, pw string) (int, string) {
+		v := url.Values{"email": {email}, "password": {pw}, "_csrf": {csrf}}
+		status, head, body := h.send(b, "POST", "/login/password", v)
+		if strings.Contains(body, "horse") {
+			h.t.Fatal("the password came back in the answer")
+		}
+		return status, head.Get("Location")
+	}
+	if status, _ := login("bob@example.com", "wrong password"); status != http.StatusUnauthorized {
+		h.t.Fatalf("a wrong password: %d, want 401", status)
+	}
+	if status, _ := login("nobody@example.com", secret); status != http.StatusUnauthorized {
+		h.t.Fatalf("an unknown account: %d, want 401", status)
+	}
+	// Two failures in a row lock the account, even against the right password.
+	if status, _ := login("bob@example.com", "wrong password again"); status != http.StatusUnauthorized {
+		h.t.Fatalf("a wrong password: %d, want 401", status)
+	}
+	if status, _ := login("bob@example.com", secret); status != http.StatusUnauthorized {
+		h.t.Fatalf("a locked account was let in: %d", status)
+	}
+	time.Sleep(700 * time.Millisecond)
+	status, loc := login("bob@example.com", secret)
+	if status != http.StatusSeeOther || loc != "/dashboard" {
+		h.t.Fatalf("after the lock expired: %d %s", status, loc)
+	}
+	status, _, body := h.send(b, "GET", "/dashboard", nil)
+	if status != http.StatusOK || !strings.Contains(body, "bob@example.com") {
+		h.t.Fatalf("the dashboard after login: %d", status)
+	}
+}
+
+// The administrator account is created at startup and follows its configured
+// password; running it again, as every replica does, changes nothing.
+func TestEnsureAdmin(t *testing.T) {
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.Auth.LoginProviders = []string{"password"}
+		c.Auth.AdminEmails = []string{"admin@example.com"}
+		c.Auth.BootstrapAdminEmail, c.Auth.BootstrapAdminPassword = "admin@example.com", "first-password-1"
+	})
+	ctx := context.Background()
+	for i := 0; i < 2; i++ {
+		if err := h.app.EnsureAdmin(ctx); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	u, err := h.app.Accounts.FindUser(ctx, "Admin@Example.com")
+	if err != nil || !u.HasRole(domain.RoleAdmin) {
+		h.t.Fatalf("the administrator account: %v %v", u, err)
+	}
+	if list, err := h.app.Svc.ListArtifacts(ctx, &auth.Principal{UserID: u.ID, Kind: auth.KindHuman}, 10, 0); err != nil || len(list) != 1 {
+		h.t.Fatalf("the administrator's welcome document: %d %v", len(list), err)
+	}
+	b := h.browser()
+	_, _, form := h.send(b, "GET", "/login/password", nil)
+	csrf := hiddenValue(form, "_csrf")
+	login := func(pw string) int {
+		status, _, _ := h.send(b, "POST", "/login/password", url.Values{"email": {"admin@example.com"}, "password": {pw}, "_csrf": {csrf}})
+		return status
+	}
+	if login("first-password-1") != http.StatusSeeOther {
+		h.t.Fatalf("the configured password does not log in: %d", login("first-password-1"))
+	}
+	h.app.Cfg.Auth.BootstrapAdminPassword = "second-password-2"
+	if err := h.app.EnsureAdmin(ctx); err != nil {
+		h.t.Fatal(err)
+	}
+	if login("first-password-1") != http.StatusUnauthorized {
+		h.t.Fatal("the old password still logs in")
+	}
+	if login("second-password-2") != http.StatusSeeOther {
+		h.t.Fatal("the new password does not log in")
+	}
 }

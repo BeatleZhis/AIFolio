@@ -15,8 +15,14 @@ single:
     storageClass: longhorn
     size: 20Gi
 
+# The built-in password login for people, and an administrator created at
+# startup whose password lives in the Secret "aifolio-admin".
 auth:
-  loginProviders: [oidc]
+  loginProviders: [password, oidc]
+  admin:
+    enabled: true
+    email: admin@example.com
+    existingSecret: aifolio-admin
   adminEmails: [admin@example.com]
   oidc:
     issuer: https://idp.example.com/realms/aifolio

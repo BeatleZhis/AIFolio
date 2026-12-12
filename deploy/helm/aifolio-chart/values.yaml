@@ -55,10 +55,28 @@ service:
 config: {}
 #  AIFOLIO_MAX_QUEUED: "20"
 
-# Dashboard login, independent of the mode: oidc, ldap.
+# Dashboard login, independent of the mode.
 auth:
   sessionTTL: 720h
+  # How people sign in to the dashboard. "password" is the built-in login
+  # (email and password, no identity provider to run); "oidc" and "ldap" sign
+  # in through yours. Agents never use the dashboard: they hold tokens.
   loginProviders: []
+  #  - password
+  password:
+    # Wrong attempts in a row lock the account for lockFor.
+    maxFailures: 5
+    lockFor: 15m
+  # An administrator account, created when the service starts and kept in
+  # step with its password, like the initial administrator of Argo CD. It is
+  # created as administrator: the chart lists its email in adminEmails.
+  admin:
+    enabled: false
+    email: admin@example.com
+    # Production: a Secret you create with the key "password".
+    existingSecret: ""
+    # Development only: the password as plain text, passed in the environment.
+    password: ""
   adminEmails: []
   oidc:
     issuer: ""

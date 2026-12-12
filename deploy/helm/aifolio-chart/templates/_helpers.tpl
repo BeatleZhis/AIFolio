@@ -93,6 +93,22 @@ env:
 {{- end -}}
 {{- define "aifolio.secretProperty" -}}{{ first (splitList "=" .item) }}{{- end -}}
 
+{{/* Settings the service reads from the environment rather than the ConfigMap:
+       the administrator's password among them. */}}
+{{- define "aifolio.authEnv" -}}
+{{- if .Values.auth.admin.enabled }}
+- name: AIFOLIO_BOOTSTRAP_ADMIN_EMAIL
+  value: {{ .Values.auth.admin.email | quote }}{{ if .Values.auth.admin.existingSecret }}
+- name: AIFOLIO_BOOTSTRAP_ADMIN_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.auth.admin.existingSecret }}
+      key: password{{ else }}
+- name: AIFOLIO_BOOTSTRAP_ADMIN_PASSWORD
+  value: {{ .Values.auth.admin.password | quote }}{{ end }}
+{{- end }}
+{{- end -}}
+
 {{/* Node placement shared by every workload; . is its values subtree. */}}
 {{- define "aifolio.scheduling" -}}
 {{- with .topologySpreadConstraints }}
@@ -164,6 +180,21 @@ affinity:
 {{- end -}}
 {{- if not $certUsed -}}
 {{- fail (printf "ingress.certificate.externalSecret: nothing uses the Secret %s: name it in ingress.tls[].secretName or httpRoute.gateway.tlsSecretName" $certName) -}}
+{{- end -}}
+{{- end -}}
+{{- $adm := .Values.auth.admin -}}
+{{- if $adm.enabled -}}
+{{- if not $adm.email -}}
+{{- fail "auth.admin.email is required" -}}
+{{- end -}}
+{{- if and $adm.existingSecret $adm.password -}}
+{{- fail "auth.admin: give either existingSecret or password, not both" -}}
+{{- end -}}
+{{- if not (or $adm.existingSecret $adm.password) -}}
+{{- fail "auth.admin: no source for the password: name a Secret with the key \"password\" in auth.admin.existingSecret, or, for development only, set auth.admin.password" -}}
+{{- end -}}
+{{- if and $adm.password (lt (len $adm.password) 8) -}}
+{{- fail "auth.admin.password must be at least 8 characters" -}}
 {{- end -}}
 {{- end -}}
 {{- if and .Values.httpRoute.enabled (not .Values.httpRoute.parentRefs) -}}

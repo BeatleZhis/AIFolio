@@ -94,7 +94,7 @@ counts "single+operators" "$out" Deployment:1 PersistentVolumeClaim:1 ExternalSe
 count "single+operators" "$out" 0 Cluster
 expect "single+operators" "$out" 'storageClassName: "longhorn"'
 expect "single+operators" "$out" "secretKey: AIFOLIO_OIDC_CLIENT_SECRET"
-expect "single+operators" "$out" 'AIFOLIO_AUTH_LOGIN_PROVIDERS: "oidc"'
+expect "single+operators" "$out" 'AIFOLIO_AUTH_LOGIN_PROVIDERS: "password,oidc"'
 expect "single+operators" "$out" "secretRef"
 expect "single+operators" "$out" "- name: edge"
 refuse "single+operators" "$out" "configuration-snippet"           # rejected by ingress-nginx unless snippets are enabled
@@ -124,6 +124,31 @@ expect "certificate" "$out" "path: tls"
 refuses "certificate without a remote key" "remoteKey must name" "${cert[@]}" --set ingress.certificate.externalSecret.remoteKey=
 refuses "certificate nothing uses" "nothing uses the Secret" --set ingress.certificate.externalSecret.enabled=true
 refuses "certificate not referenced by the Ingress" "nothing uses the Secret" -f examples/single-ingress.yaml --set ingress.certificate.externalSecret.enabled=true --set 'ingress.certificate.externalSecret.remoteKey=*.example.com' --set ingress.certificate.externalSecret.secretName=other-tls
+
+echo "== password login and the administrator created at startup =="
+out=$(rendered --set secrets.existingSecret=aifolio-env --set 'auth.loginProviders={password}' --set auth.admin.enabled=true --set auth.admin.existingSecret=aifolio-admin)
+expect "administrator" "$out" 'AIFOLIO_AUTH_LOGIN_PROVIDERS: "password"'
+expect "administrator" "$out" 'AIFOLIO_AUTH_PASSWORD_MAX_FAILURES: "5"'
+expect "administrator" "$out" 'AIFOLIO_AUTH_PASSWORD_LOCK_FOR: "15m"'
+expect "administrator" "$out" "- name: AIFOLIO_BOOTSTRAP_ADMIN_EMAIL"
+expect "administrator" "$out" 'value: "admin@example.com"'
+expect "administrator" "$out" 'AIFOLIO_AUTH_ADMIN_EMAILS: "admin@example.com"'   # the account is created as administrator
+expect "administrator" "$out" "name: aifolio-admin"
+expect "administrator" "$out" "key: password"
+refuse "administrator" "$out" 'AIFOLIO_BOOTSTRAP_ADMIN_PASSWORD: "'          # a Secret is never rendered as text
+out=$(rendered --set secrets.existingSecret=aifolio-env --set 'auth.loginProviders={password}' --set auth.admin.enabled=true --set auth.admin.password=devpass123)
+expect "development password" "$out" 'value: "devpass123"'
+refuse "development password" "$out" "secretKeyRef:"
+out=$(rendered -f examples/cluster-minimal.yaml --set auth.admin.enabled=true --set auth.admin.existingSecret=aifolio-admin)
+expect "cluster administrator" "$out" "- name: AIFOLIO_BOOTSTRAP_ADMIN_EMAIL"
+expect "cluster administrator" "$out" "name: aifolio-admin"
+out=$(rendered -f examples/single-ingress.yaml)
+refuse "nothing enabled" "$out" "AIFOLIO_BOOTSTRAP_ADMIN"
+refuse "nothing enabled" "$out" "AIFOLIO_AUTH_PASSWORD_"
+refuses "administrator without a password source" "no source for the password" --set auth.admin.enabled=true
+refuses "administrator with two password sources" "not both" --set auth.admin.enabled=true --set auth.admin.existingSecret=s --set auth.admin.password=devpass123
+refuses "administrator with a short password" "at least 8 characters" --set auth.admin.enabled=true --set auth.admin.password=short
+refuses "password login without a session secret" "dashboard login needs AUTH_SESSION_SECRET" --set 'auth.loginProviders={password}'
 
 echo "== cluster full: PostgreSQL, ESO, Ingress, Gateway API =="
 out=$(rendered -f examples/cluster.yaml)

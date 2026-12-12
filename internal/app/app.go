@@ -21,6 +21,7 @@ import (
 	"github.com/BeatleZhis/AIFolio/internal/auth"
 	"github.com/BeatleZhis/AIFolio/internal/auth/ldap"
 	"github.com/BeatleZhis/AIFolio/internal/auth/oidc"
+	"github.com/BeatleZhis/AIFolio/internal/auth/password"
 	"github.com/BeatleZhis/AIFolio/internal/build"
 	"github.com/BeatleZhis/AIFolio/internal/build/k8sjob"
 	"github.com/BeatleZhis/AIFolio/internal/config"
@@ -89,6 +90,9 @@ func Open(ctx context.Context, o Options) (*App, error) {
 	a.Verifiers = auth.Chain{pat}
 	for _, name := range cfg.Auth.LoginProviders {
 		switch name {
+		case "password":
+			a.Providers = append(a.Providers, &password.Provider{Store: st,
+				MaxFailures: int(cfg.Auth.Password.MaxFailures), LockFor: cfg.Auth.Password.LockFor, Now: o.Now})
 		case "oidc":
 			ocfg := oidc.Config{Issuer: cfg.Auth.OIDC.Issuer, ClientID: cfg.Auth.OIDC.ClientID, ClientSecret: cfg.Auth.OIDC.ClientSecret,
 				Scopes: cfg.Auth.OIDC.Scopes, RoleClaim: cfg.Auth.OIDC.RoleClaim, Audience: cfg.PublicBaseURL + "/mcp",
@@ -257,6 +261,30 @@ func (a *App) EnsureAccount(ctx context.Context, idOrEmail, name string) (*domai
 		return nil, true, fmt.Errorf("account created, but the welcome document could not be queued: %w", err)
 	}
 	return u, true, nil
+}
+
+// EnsureAdmin creates the administrator account the configuration names and
+// keeps its password equal to the configured value: whatever stands behind
+// that value, a Secret usually, is the source of truth. Every API replica
+// runs it at start; it is idempotent, so they may overlap.
+func (a *App) EnsureAdmin(ctx context.Context) error {
+	email, secret := a.Cfg.Auth.BootstrapAdminEmail, a.Cfg.Auth.BootstrapAdminPassword
+	if email == "" {
+		return nil
+	}
+	hash, err := password.Hash(secret)
+	if err != nil {
+		return err
+	}
+	user, _, err := a.EnsureAccount(ctx, email, "Administrator")
+	if err != nil {
+		return err
+	}
+	if err := a.Accounts.SetPassword(ctx, user.ID, hash); err != nil {
+		return err
+	}
+	slog.InfoContext(ctx, "administrator account ensured", "user", user.ID)
+	return nil
 }
 
 // OnboardAll seeds the document for every account that has no artifacts yet,

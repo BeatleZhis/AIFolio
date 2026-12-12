@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/BeatleZhis/AIFolio/internal/auth/password"
 	"github.com/BeatleZhis/AIFolio/internal/domain"
 )
 
@@ -87,10 +88,22 @@ type AuthConfig struct {
 	// loopback.
 	DevLoginEmail  string
 	SessionTTL     time.Duration
-	LoginProviders []string // oidc, ldap
+	LoginProviders []string // password, oidc, ldap
 	AdminEmails    []string
 	OIDC           OIDCConfig
 	LDAP           LDAPConfig
+	// BootstrapAdminEmail and BootstrapAdminPassword name the administrator
+	// account created at startup; one goes with the other.
+	BootstrapAdminEmail    string
+	BootstrapAdminPassword string
+	Password               PasswordConfig
+}
+
+// PasswordConfig bounds the built-in password login.
+type PasswordConfig struct {
+	// MaxFailures wrong attempts in a row lock the account for LockFor.
+	MaxFailures int64
+	LockFor     time.Duration
 }
 
 type OIDCConfig struct {
@@ -255,11 +268,17 @@ func Load() (*Config, error) {
 		},
 	}
 	c.Auth = AuthConfig{
-		SessionSecret:  str("AUTH_SESSION_SECRET", ""),
-		DevLoginEmail:  str("DEV_LOGIN_EMAIL", ""),
-		SessionTTL:     p.duration("AUTH_SESSION_TTL", 30*24*time.Hour),
-		LoginProviders: list("AUTH_LOGIN_PROVIDERS"),
-		AdminEmails:    list("AUTH_ADMIN_EMAILS"),
+		SessionSecret:          str("AUTH_SESSION_SECRET", ""),
+		DevLoginEmail:          str("DEV_LOGIN_EMAIL", ""),
+		SessionTTL:             p.duration("AUTH_SESSION_TTL", 30*24*time.Hour),
+		LoginProviders:         list("AUTH_LOGIN_PROVIDERS"),
+		BootstrapAdminEmail:    str("AUTH_BOOTSTRAP_ADMIN_EMAIL", ""),
+		BootstrapAdminPassword: str("AUTH_BOOTSTRAP_ADMIN_PASSWORD", ""),
+		Password: PasswordConfig{
+			MaxFailures: p.integer("AUTH_PASSWORD_MAX_FAILURES", 5),
+			LockFor:     p.duration("AUTH_PASSWORD_LOCK_FOR", 15*time.Minute),
+		},
+		AdminEmails: list("AUTH_ADMIN_EMAILS"),
 		OIDC: OIDCConfig{
 			Issuer:       str("OIDC_ISSUER", ""),
 			ClientID:     str("OIDC_CLIENT_ID", ""),
@@ -333,6 +352,15 @@ func (c *Config) Validate(role string) error {
 	if c.TransferSecret != "" {
 		need(len(c.TransferSecret) >= 32, "TRANSFER_SECRET must be at least 32 characters")
 	}
+	need(c.Auth.Password.MaxFailures >= 0, "AUTH_PASSWORD_MAX_FAILURES must not be negative")
+	need(c.Auth.Password.LockFor >= 0, "AUTH_PASSWORD_LOCK_FOR must not be negative")
+	if (c.Auth.BootstrapAdminEmail == "") != (c.Auth.BootstrapAdminPassword == "") {
+		errs = append(errs, "AUTH_BOOTSTRAP_ADMIN_EMAIL and AUTH_BOOTSTRAP_ADMIN_PASSWORD go together")
+	}
+	if c.Auth.BootstrapAdminEmail != "" {
+		need(strings.Contains(c.Auth.BootstrapAdminEmail, "@"), "AUTH_BOOTSTRAP_ADMIN_EMAIL must be an email")
+		need(password.Valid(c.Auth.BootstrapAdminPassword), "AUTH_BOOTSTRAP_ADMIN_PASSWORD must be 8 to 1024 characters")
+	}
 	switch role {
 	case "serve":
 		need(c.PublicBaseURL != "", "PUBLIC_BASE_URL is required")
@@ -346,6 +374,7 @@ func (c *Config) Validate(role string) error {
 		}
 		for _, p := range c.Auth.LoginProviders {
 			switch p {
+			case "password":
 			case "oidc":
 				need(c.Auth.OIDC.Issuer != "" && c.Auth.OIDC.ClientID != "" && c.Auth.OIDC.ClientSecret != "",
 					"OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET are required")

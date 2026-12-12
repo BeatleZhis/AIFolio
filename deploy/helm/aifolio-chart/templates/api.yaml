@@ -54,6 +54,10 @@ spec:
           image: {{ include "aifolio.runtimeImage" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: ["serve"]
+          {{- with (include "aifolio.authEnv" .) }}
+          env:
+            {{- . | trim | nindent 12 }}
+          {{- end }}
           {{- include "aifolio.envFrom" . | nindent 10 }}
           {{- include "aifolio.postgresEnv" . | nindent 10 }}
           securityContext:

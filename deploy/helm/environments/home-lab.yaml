@@ -44,6 +44,17 @@ ingress:
 #                      role: default
 #                      serviceAccountRef: {name: eso, namespace: external-secrets-operator}
 
+# People sign in with the built-in password login. The administrator is
+# created at startup; its password is the Secret "aifolio-admin" (key
+# "password"), created outside the chart:
+#   kubectl -n aifolio create secret generic aifolio-admin --from-literal=password=...
+auth:
+  loginProviders: [password]
+  admin:
+    enabled: true
+    email: me@zhis.su
+    existingSecret: aifolio-admin
+
 # The namespace of the ingress controller allowed to reach the service.
 networkPolicy:
   ingressNamespace: nginx-ingress

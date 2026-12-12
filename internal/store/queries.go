@@ -280,6 +280,49 @@ func (q *Q) SessionByTokenHash(ctx context.Context, hash string, now time.Time) 
 	return &s, nil
 }
 
+// SetUserPassword stores or replaces an account's password and lifts its lock.
+func (q *Q) SetUserPassword(ctx context.Context, userID, hash string, now time.Time) error {
+	_, err := q.exec(ctx, `INSERT INTO user_passwords (user_id, hash, failed_attempts, locked_until, updated_at) VALUES (?, ?, 0, 0, ?)
+		ON CONFLICT(user_id) DO UPDATE SET hash = excluded.hash, failed_attempts = 0, locked_until = 0, updated_at = excluded.updated_at`,
+		userID, hash, now.UnixMicro())
+	return err
+}
+
+// UserPassword returns the stored hash and the lock state of an account's
+// password; NotFound when the account has none.
+func (q *Q) UserPassword(ctx context.Context, userID string) (hash string, failed int, lockedUntil time.Time, err error) {
+	var locked int64
+	err = q.row(ctx, "SELECT hash, failed_attempts, locked_until FROM user_passwords WHERE user_id = ?", userID).Scan(&hash, &failed, &locked)
+	if err != nil {
+		return "", 0, time.Time{}, noRows(err, "password")
+	}
+	if locked == 0 {
+		// The zero time, not the epoch: "not locked" reads as IsZero.
+		return hash, failed, time.Time{}, nil
+	}
+	return hash, failed, time.UnixMicro(locked).UTC(), nil
+}
+
+// UserPasswordFailed counts a failed attempt and locks the account once the
+// count reaches max. It reports whether the account is locked now.
+func (q *Q) UserPasswordFailed(ctx context.Context, userID string, max int, lockFor time.Duration, now time.Time) (bool, error) {
+	var locked int64
+	err := q.row(ctx, `UPDATE user_passwords SET failed_attempts = failed_attempts + 1,
+		locked_until = CASE WHEN failed_attempts + 1 >= ? THEN ? ELSE locked_until END,
+		updated_at = ?
+		WHERE user_id = ? RETURNING locked_until`, max, now.Add(lockFor).UnixMicro(), now.UnixMicro(), userID).Scan(&locked)
+	if err != nil {
+		return false, noRows(err, "password")
+	}
+	return locked > now.UnixMicro(), nil
+}
+
+// UserPasswordSucceeded clears the failure count and the lock of an account.
+func (q *Q) UserPasswordSucceeded(ctx context.Context, userID string, now time.Time) error {
+	_, err := q.exec(ctx, "UPDATE user_passwords SET failed_attempts = 0, locked_until = 0, updated_at = ? WHERE user_id = ?", now.UnixMicro(), userID)
+	return err
+}
+
 func (q *Q) DeleteSession(ctx context.Context, id string) error {
 	_, err := q.exec(ctx, "DELETE FROM sessions WHERE id = ?", id)
 	return err

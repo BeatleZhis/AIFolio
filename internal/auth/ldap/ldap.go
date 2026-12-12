@@ -122,6 +122,7 @@ func NewProvider(cfg Config) (*Provider, error) {
 
 func (p *Provider) Name() string         { return "ldap" }
 func (p *Provider) CallbackPath() string { return callbackPath }
+func (p *Provider) FormLogin() bool      { return true }
 
 // ---- login page ----
 
@@ -168,7 +169,7 @@ button:hover{background:#1e40af}
 
 // Begin renders the login form. Submitted credentials are ignored here:
 // completing a login is Finish's job, so the form can be re-shown on failure.
-// The CSRF token is passed through untouched for the web layer to check.
+// The web layer supplies the CSRF token in X-CSRF-Token and checks it on POST.
 func (p *Provider) Begin(w http.ResponseWriter, r *http.Request, next string) error {
 	csrf := r.FormValue("_csrf")
 	if csrf == "" {
