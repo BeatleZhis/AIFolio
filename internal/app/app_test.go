@@ -283,10 +283,10 @@ func TestEndToEnd(t *testing.T) {
 		if first.Build.Status != domain.BuildQueued || first.Artifact.Published || first.Reused {
 			t.Fatalf("fresh publish: %+v", first)
 		}
-		if !strings.HasPrefix(first.Artifact.URL, "http://aifolio.test/d/") || first.Artifact.Title != "Untitled" {
+		if !strings.HasPrefix(first.Artifact.URL, "http://read.aifolio.test/d/") || first.Artifact.Title != "Untitled" {
 			t.Fatalf("artifact view: %+v", first.Artifact)
 		}
-		if status, _, _ := h.do("GET", strings.TrimPrefix(first.Artifact.URL, "http://aifolio.test"), "", nil, nil); status != http.StatusNotFound {
+		if status, _, _ := h.do("GET", strings.TrimPrefix(first.Artifact.URL, "http://read.aifolio.test"), "", nil, nil); status != http.StatusNotFound {
 			t.Fatalf("an unpublished artifact must not be readable: %d", status)
 		}
 		done := h.settle(first.Build.BuildID)
@@ -297,7 +297,7 @@ func TestEndToEnd(t *testing.T) {
 
 	t.Run("reader serves the page in a sandbox", func(t *testing.T) {
 		h.t = t
-		p := strings.TrimPrefix(first.Artifact.URL, "http://aifolio.test")
+		p := strings.TrimPrefix(first.Artifact.URL, "http://read.aifolio.test")
 		status, hdr, body := h.do("GET", p, "", nil, nil)
 		if status != http.StatusOK || !strings.Contains(body, "# First") || !strings.Contains(body, "Object.defineProperty(window, name") {
 			t.Fatalf("reader: %d %q", status, body)
@@ -354,13 +354,13 @@ func TestEndToEnd(t *testing.T) {
 			t.Fatalf("update view: %+v", upd)
 		}
 		// Until the new revision renders, readers still get the previous page.
-		if _, _, body := h.do("GET", strings.TrimPrefix(first.Artifact.URL, "http://aifolio.test"), "", nil, nil); !strings.Contains(body, "# First") {
+		if _, _, body := h.do("GET", strings.TrimPrefix(first.Artifact.URL, "http://read.aifolio.test"), "", nil, nil); !strings.Contains(body, "# First") {
 			t.Fatalf("previous page must stay live: %q", body)
 		}
 		if done := h.settle(upd.Build.BuildID); done.Status != domain.BuildSucceeded || !done.Published {
 			t.Fatalf("update build: %+v", done)
 		}
-		if _, _, body := h.do("GET", strings.TrimPrefix(first.Artifact.URL, "http://aifolio.test"), "", nil, nil); !strings.Contains(body, "# v2") {
+		if _, _, body := h.do("GET", strings.TrimPrefix(first.Artifact.URL, "http://read.aifolio.test"), "", nil, nil); !strings.Contains(body, "# v2") {
 			t.Fatalf("new page: %q", body)
 		}
 	})
@@ -385,7 +385,7 @@ func TestEndToEnd(t *testing.T) {
 		if !res.IsError || !strings.Contains(h.text(res), "executable code cells") {
 			t.Fatalf("unsafe source: %s", h.text(res))
 		}
-		if _, _, body := h.do("GET", strings.TrimPrefix(first.Artifact.URL, "http://aifolio.test"), "", nil, nil); !strings.Contains(body, "# B") {
+		if _, _, body := h.do("GET", strings.TrimPrefix(first.Artifact.URL, "http://read.aifolio.test"), "", nil, nil); !strings.Contains(body, "# B") {
 			t.Fatalf("rejected revision must not change the page: %q", body)
 		}
 	})
@@ -401,7 +401,7 @@ func TestEndToEnd(t *testing.T) {
 		if page.Build.Status != domain.BuildSucceeded || !page.Artifact.Published || page.Artifact.Title != "Raw page" {
 			t.Fatalf("html publish: %+v", page)
 		}
-		if status, _, body := h.do("GET", strings.TrimPrefix(page.Artifact.URL, "http://aifolio.test"), "", nil, nil); status != 200 || !strings.Contains(body, "<p>Raw</p>") {
+		if status, _, body := h.do("GET", strings.TrimPrefix(page.Artifact.URL, "http://read.aifolio.test"), "", nil, nil); status != 200 || !strings.Contains(body, "<p>Raw</p>") {
 			t.Fatalf("raw page: %d %q", status, body)
 		}
 		res, _ = h.tool("publish_artifact", map[string]any{"format": "html", "idempotency_key": "h2", "content": "<html><head></head><body><iframe src=\"https://evil\"></iframe></body></html>"})
@@ -791,5 +791,59 @@ func TestReaderCarriesTheThemeSwitch(t *testing.T) {
 	}
 	if csp := head.Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox allow-scripts") || strings.Contains(csp, "allow-same-origin") {
 		h.t.Fatalf("the page is not confined the way it was: %s", csp)
+	}
+}
+
+// The public link of an artifact points at the reader host when one is
+// configured, and the page is really served there; without a reader host the
+// link is the service's own origin.
+func TestPublicLinkFollowsTheReaderHost(t *testing.T) {
+	h := newHarness(t) // the harness configures read.aifolio.test
+	res, rpcErr := h.tool("publish_artifact", h.publishArgs("link", "# Link\n\nText.\n"))
+	if rpcErr != nil {
+		h.t.Fatal(rpcErr)
+	}
+	out := h.decode(res)
+	want := "http://read.aifolio.test/d/" + out.Artifact.ArtifactID + "/"
+	if out.Artifact.URL != want {
+		h.t.Fatalf("url: %s, want %s", out.Artifact.URL, want)
+	}
+	if got := h.settle(out.Build.BuildID); got.Status != domain.BuildSucceeded {
+		h.t.Fatalf("build: %s (%s)", got.Status, got.Error)
+	}
+	// The same document under the main host is not what the link promises:
+	// the link must work as it is, on the reader host.
+	u, _ := url.Parse(want)
+	req, _ := http.NewRequest("GET", h.server.URL+u.Path, nil)
+	req.Host = u.Host
+	resp, err := h.server.Client().Do(req)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		h.t.Fatalf("the reader host does not serve the link: %d", resp.StatusCode)
+	}
+	dash, _ := http.NewRequest("GET", h.server.URL+"/dashboard", nil)
+	dash.Host = u.Host
+	resp, err = h.server.Client().Do(dash)
+	dashStatus := 0
+	if resp != nil {
+		dashStatus = resp.StatusCode
+	}
+	if err != nil || dashStatus != http.StatusNotFound {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		h.t.Fatalf("the reader host must serve nothing but documents: status %d, err %v", dashStatus, err)
+	}
+
+	plain := newHarnessWith(t, func(c *config.Config) { c.PublicHosts = nil })
+	res, rpcErr = plain.tool("publish_artifact", plain.publishArgs("link", "# Link\n\nText.\n"))
+	if rpcErr != nil {
+		plain.t.Fatal(rpcErr)
+	}
+	if got := plain.decode(res).Artifact.URL; got != "http://aifolio.test/d/"+plain.decode(res).Artifact.ArtifactID+"/" {
+		plain.t.Fatalf("without a reader host the link must be the main origin: %s", got)
 	}
 }

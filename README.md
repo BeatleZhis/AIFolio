@@ -142,7 +142,7 @@ docker build --target renderer -t aifolio-renderer:dev --build-arg VERSION="$(gi
 
 ```bash
 helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
-  --version 0.1.4 --namespace aifolio --create-namespace -f values.yaml
+  --version 0.1.5 --namespace aifolio --create-namespace -f values.yaml
 ```
 
 Топологию выбирает один переключатель `mode`, как `VMSingle` и `VMCluster` у Victoria Metrics. Остальное — производное от него: чарт отказывается рендерить настройки, которые режиму противоречат.
@@ -181,6 +181,8 @@ helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
 
 Администратор создаётся сам при старте сервиса — как начальный админ Argo CD: `auth.admin.enabled`, `auth.admin.email` и пароль либо в Secret, который вы создали (`auth.admin.existingSecret`, ключ `password`) — это продакшен, либо прямо в `auth.admin.password` — только для разработки. Пароль всегда равен указанному; после смены Secret перезапустите под. Узнать его: `kubectl -n aifolio get secret aifolio-admin -o jsonpath='{.data.password}' | base64 -d`.
 
+**Ссылки на документы.** Публичная ссылка артефакта — `url` в ответе MCP и кнопка «Открыть» в дашборде — ведёт на читательский хост, если он задан (`hosts.reader`, `AIFOLIO_PUBLIC_HOSTS`); без него читательским хостом становится основной. Схема всегда та же, что у основного адреса.
+
 **Вход: Ingress и HTTPRoute.** Включаются вместе или по отдельности:
 
 - `ingress.enabled` — два Ingress: приложение и reader. На reader'е сервис сам отвечает только на `/d/*`, `/healthz` и `/readyz`, а cookie сессии host-only. Срезание `Cookie` и `Authorization` на краю — опция: ingress-nginx по умолчанию отклоняет `configuration-snippet`, поэтому эту аннотацию добавляют, включив snippets на контроллере.
@@ -194,7 +196,7 @@ helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
 source:
   repoURL: ghcr.io/beatlezhis/aifolio-chart
   chart: aifolio-chart
-  targetRevision: 0.1.4
+  targetRevision: 0.1.5
   helm:
     valueFiles: [$values/<приложение>/values.yaml]
 ```

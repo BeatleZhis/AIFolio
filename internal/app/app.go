@@ -80,7 +80,7 @@ func Open(ctx context.Context, o Options) (*App, error) {
 		a.closers = append(a.closers, c)
 	}
 	bodies := &store.Bodies{Blobs: blobs, InlineMax: cfg.Blob.InlineMax}
-	a.Svc = artifacts.New(artifacts.Deps{Store: st, Bodies: bodies, Limits: cfg.Limits, BaseURL: cfg.PublicBaseURL,
+	a.Svc = artifacts.New(artifacts.Deps{Store: st, Bodies: bodies, Limits: cfg.Limits, BaseURL: cfg.ReaderURL(),
 		TransferSecret: cfg.TransferSecret, TotalDeadline: cfg.Build.TotalDeadline, Now: o.Now})
 	a.Accounts = accounts.New(accounts.Deps{Store: st, AdminEmails: cfg.Auth.AdminEmails, AllowSignup: cfg.Auth.OIDC.AllowSignup, Now: o.Now})
 	a.Sessions = &auth.SessionManager{Store: st, Secure: strings.HasPrefix(cfg.PublicBaseURL, "https://"), TTL: cfg.Auth.SessionTTL}
