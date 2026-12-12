@@ -9,8 +9,8 @@ hosts:
 
 # Gateway API: the reader host goes out through the public Envoy Gateway,
 # the application (dashboard, API, MCP) stays behind the private one. Both
-# terminate TLS with the wildcard certificate. The Ingress below stays until
-# DNS is moved from nginx (192.168.1.200) to the Gateways.
+# terminate TLS with the wildcard certificate. There is no Ingress: while it
+# existed, external-dns kept the hosts on nginx (192.168.1.200).
 httpRoute:
   enabled: true
   parentRefs:
@@ -23,7 +23,7 @@ httpRoute:
       sectionName: https
 
 ingress:
-  enabled: true
+  enabled: false
   className: nginx
   annotations:
     cert-manager.io/cluster-issuer: letsencrypt-staging-with-beget
