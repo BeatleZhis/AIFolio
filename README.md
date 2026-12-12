@@ -115,35 +115,73 @@ go run ./cmd/aifolio serve --worker
 
 ## Образы и релизы
 
-Оба образа собирает GitHub Actions (§.github/workflows/images.yml§) и публикует в GitHub Packages:
+Оба образа собирает GitHub Actions (`.github/workflows/images.yml`) и публикует в GitHub Packages:
 
 | Событие | Образы | Теги |
 |---|---|---|
-| push в ветку §dev…§ | §ghcr.io/beatlezhis/aifolio§, §ghcr.io/beatlezhis/aifolio-renderer§ | хэш коммита |
-| push тега §vX.Y.Z§ | те же | §X.Y.Z§ и §latest§ (у пре-релизов §latest§ не бывает) |
+| push в ветку `dev…` | `ghcr.io/beatlezhis/aifolio`, `ghcr.io/beatlezhis/aifolio-renderer` | хэш коммита |
+| push тега `vX.Y.Z` | те же | `X.Y.Z` и `latest` (у пре-релизов `latest` не бывает) |
 
-Сборка идёт под §linux/amd64§ и §linux/arm64§; Go кросс-компилируется на машине сборки, под эмуляцией выполняются только шаги Debian. Ничего не публикуется, пока оба образа не пройдут дымовую проверку: версия в бинарнике, наличие Quarto, обёртки и ассетов, рендер пробного документа и отказ в сети у рендера.
+Сборка идёт под `linux/amd64` и `linux/arm64`; Go кросс-компилируется на машине сборки, под эмуляцией выполняются только шаги Debian. Ничего не публикуется, пока оба образа не пройдут дымовую проверку: версия в бинарнике, наличие Quarto, обёртки и ассетов, рендер пробного документа и отказ в сети у рендера.
 
-Репозиторий приватный, поэтому пакеты тоже приватные: для §docker pull§ нужен вход в ghcr.io с токеном, у которого есть §read:packages§, а в кластере — §imagePullSecret§.
+Репозиторий приватный, поэтому пакеты тоже приватные: для `docker pull` нужен вход в ghcr.io с токеном, у которого есть `read:packages`, а в кластере — `imagePullSecret`.
 
 Локальная сборка (нужен BuildKit):
 
-§§§bash
+```bash
 docker build --target runtime  -t aifolio:dev --build-arg VERSION="$(git rev-parse --short HEAD)" .
 docker build --target renderer -t aifolio-renderer:dev --build-arg VERSION="$(git rev-parse --short HEAD)" .
-§§§
+```
 
 ## Kubernetes
 
+### Helm-чарт
+
+Чарт публикуется в GitHub Packages как OCI-артефакт `ghcr.io/beatlezhis/aifolio-chart`; его версия равна тегу релиза, а образы по умолчанию берутся версии `appVersion`.
+
 ```bash
-docker build --target runtime -t <registry>/aifolio:VERSION .
-docker build --target renderer -t <registry>/aifolio-renderer:VERSION .
-kubectl apply -k deploy/k8s      # правьте host'ы и образы в deploy/k8s
+helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
+  --version 0.1.1 --namespace aifolio --create-namespace -f values.yaml
 ```
 
-В комплекте: Namespace, CNPG Cluster, ConfigMap, пример External Secret, RBAC (воркер создаёт Jobs; Jobs работают без токена), Deployment api (2 реплики) и worker, Ingress для приложения и отдельный для reader'а (срезает Cookie/Authorization), NetworkPolicy, PDB. Миграции — idempotent initContainer под advisory lock.
+Готовые наборы значений: [full.yaml](deploy/helm/examples/full.yaml) — всё включено, [minimal.yaml](deploy/helm/examples/minimal.yaml) — свои секреты, внешняя база, только Ingress.
 
-Секреты (не в Git): `AIFOLIO_META_POSTGRES_DSN`, `AIFOLIO_BLOB_S3_ACCESS_KEY/SECRET_KEY`, `AIFOLIO_TRANSFER_SECRET`, `AIFOLIO_AUTH_SESSION_SECRET`, `AIFOLIO_OIDC_CLIENT_SECRET`.
+| Флаг | Что создаёт | По умолчанию |
+|---|---|---|
+| `postgres.enabled` | кластер CloudNativePG; строка подключения берётся из его Secret `<release>-pg-app` | вкл. |
+| `secrets.externalSecret.enabled` | `ExternalSecret` → Secret `<release>-env` | вкл. |
+| `secrets.existingSecret` | вместо этого используется готовый Secret | — |
+| `ingress.enabled` | Ingress для приложения и для публичного reader'а | выкл. |
+| `httpRoute.enabled` | `HTTPRoute` для обоих хостов (Gateway API) | выкл. |
+| `httpRoute.gateway.create` | `Gateway` с двумя HTTPS-слушателями | выкл. |
+| `networkPolicy.enabled` | `NetworkPolicy` для API, worker'а и Jobs рендера | вкл. |
+| `serviceMonitor.enabled` | `ServiceMonitor` для Prometheus Operator | выкл. |
+
+**Секреты и External Secrets Operator.** Секретные значения никогда не попадают в values. Чарт либо создаёт `ExternalSecret`, который собирает Secret из одного объекта хранилища (`secrets.externalSecret.remoteKey`), либо берёт готовый Secret. Запись в `keys` — это `KEY` или `KEY=LOCAL_NAME`, она попадает в Secret как `AIFOLIO_<имя>`. Чарт отказывается рендериться, если включённой возможности не хватает ключа — например, OIDC без `OIDC_CLIENT_SECRET`. При включённом кластере PostgreSQL пароль базы в хранилище не нужен. Опционально из того же объекта собирается `imagePullSecret` — пакеты приватные.
+
+**Вход: Ingress и HTTPRoute.** Включаются вместе или по отдельности:
+
+- `ingress.enabled` — два Ingress: приложение и reader. Для nginx на reader'е по умолчанию срезаются `Cookie` и `Authorization`; аннотации переопределяются.
+- `httpRoute.enabled` — два `HTTPRoute` с `parentRefs` на ваши Gateway. `HTTPRoute` не умеет портабельно убирать заголовки запроса, поэтому на публичном хосте полагаются на сам сервис: там отвечают только `/d/*`, `/healthz` и `/readyz`, а cookie сессии — host-only. Свои фильтры реализации — через `httpRoute.readerFilters`.
+
+**Argo CD.** У приложения источник указывает на OCI-репозиторий чарта:
+
+```yaml
+source:
+  repoURL: ghcr.io/beatlezhis/aifolio-chart
+  chart: aifolio-chart
+  targetRevision: 0.1.1
+  helm:
+    valueFiles: [$values/<приложение>/values.yaml]
+```
+
+Для приватного репозитория нужны credentials репозитория с `enableOCI: true`. Миграции остаются initContainer'ом, поэтому sync не ждёт одноразовых Job.
+
+**Проверка изменений.** `deploy/helm/test-render.sh` делает lint и рендер во всех поддерживаемых сочетаниях и проверяет отказы на неверных values; `deploy/helm/validate-schemas.sh` строго проверяет рендер по схемам Kubernetes и CRD (Gateway API, CloudNativePG, ESO, Prometheus Operator). Оба запускаются в CI.
+
+### Kustomize
+
+`kubectl apply -k deploy/k8s` остаётся для быстрой проверки без чарта; набор эквивалентен чарту с включёнными кластером PostgreSQL, ExternalSecret и Ingress.
 
 ## Основные переменные
 

@@ -1,0 +1,70 @@
+{{- /* Computed settings first; values.config overrides any of them. */ -}}
+{{- $fullname := include "aifolio.fullname" . -}}
+{{- $cfg := dict -}}
+{{- $scheme := ternary "https" "http" .Values.hosts.tls -}}
+{{- $_ := set $cfg "AIFOLIO_LOG_LEVEL" (.Values.api.logLevel | toString) -}}
+{{- $_ := set $cfg "AIFOLIO_PUBLIC_BASE_URL" (printf "%s://%s" $scheme .Values.hosts.app) -}}
+{{- with .Values.hosts.reader -}}
+{{- $_ := set $cfg "AIFOLIO_PUBLIC_HOSTS" . -}}
+{{- end -}}
+{{- $_ := set $cfg "AIFOLIO_LISTEN_ADDR" (printf ":%d" (int .Values.service.port)) -}}
+{{- $_ := set $cfg "AIFOLIO_META_DRIVER" .Values.storage.metaDriver -}}
+{{- $_ := set $cfg "AIFOLIO_BLOB_DRIVER" .Values.storage.blobs -}}
+{{- if eq .Values.storage.blobs "s3" -}}
+{{- $_ := set $cfg "AIFOLIO_BLOB_S3_ENDPOINT" .Values.storage.s3.endpoint -}}
+{{- $_ := set $cfg "AIFOLIO_BLOB_S3_BUCKET" .Values.storage.s3.bucket -}}
+{{- $_ := set $cfg "AIFOLIO_BLOB_S3_REGION" .Values.storage.s3.region -}}
+{{- $_ := set $cfg "AIFOLIO_BLOB_S3_PATH_STYLE" (ternary "true" "false" .Values.storage.s3.pathStyle) -}}
+{{- end -}}
+{{- with .Values.auth.loginProviders -}}
+{{- $_ := set $cfg "AIFOLIO_AUTH_LOGIN_PROVIDERS" (join "," .) -}}
+{{- end -}}
+{{- with .Values.auth.adminEmails -}}{{ $_ := set $cfg "AIFOLIO_AUTH_ADMIN_EMAILS" (join "," .) -}}{{- end -}}
+{{- $_ := set $cfg "AIFOLIO_AUTH_SESSION_TTL" (.Values.auth.sessionTTL | toString) -}}
+{{- with .Values.auth.oidc.issuer -}}{{ $_ := set $cfg "AIFOLIO_OIDC_ISSUER" . -}}{{- end -}}
+{{- with .Values.auth.oidc.clientId -}}{{ $_ := set $cfg "AIFOLIO_OIDC_CLIENT_ID" . -}}{{- end -}}
+{{- $_ := set $cfg "AIFOLIO_OIDC_ROLE_CLAIM" (.Values.auth.oidc.roleClaim | default "groups") -}}
+{{- $_ := set $cfg "AIFOLIO_OIDC_ALLOW_SIGNUP" (ternary "true" "false" .Values.auth.oidc.allowSignup) -}}
+{{- with .Values.auth.ldap.url -}}{{ $_ := set $cfg "AIFOLIO_LDAP_URL" . -}}{{- end -}}
+{{- with .Values.auth.ldap.baseDn -}}{{ $_ := set $cfg "AIFOLIO_LDAP_BASE_DN" . -}}{{- end -}}
+{{- with .Values.auth.ldap.bindDn -}}{{ $_ := set $cfg "AIFOLIO_LDAP_BIND_DN" . -}}{{- end -}}
+{{- with .Values.auth.ldap.userFilter -}}{{ $_ := set $cfg "AIFOLIO_LDAP_USER_FILTER" . -}}{{- end -}}
+{{- with .Values.auth.ldap.groupBaseDn -}}{{ $_ := set $cfg "AIFOLIO_LDAP_GROUP_BASE_DN" . -}}{{- end -}}
+{{- with .Values.auth.ldap.groupFilter -}}{{ $_ := set $cfg "AIFOLIO_LDAP_GROUP_FILTER" . -}}{{- end -}}
+{{- $_ := set $cfg "AIFOLIO_LDAP_STARTTLS" (ternary "true" "false" .Values.auth.ldap.startTLS) -}}
+{{- $rg := list -}}
+{{- range $g, $r := .Values.auth.ldap.roleGroups -}}
+{{- $rg = append $rg (printf "%s=%s" $g $r) -}}
+{{- end -}}
+{{- with $rg -}}{{ $_ := set $cfg "AIFOLIO_LDAP_ROLE_GROUPS" (join "," .) -}}{{- end -}}
+{{- /* The render Jobs are configured from the worker's own view of the release. */ -}}
+{{- $_ := set $cfg "AIFOLIO_BUILD_EXECUTOR" .Values.build.executor -}}
+{{- $_ := set $cfg "AIFOLIO_BUILD_MAX_RUNNING" (.Values.build.maxRunning | toString) -}}
+{{- $_ := set $cfg "AIFOLIO_BUILD_RENDER_TIMEOUT" (.Values.build.renderTimeout | toString) -}}
+{{- $_ := set $cfg "AIFOLIO_BUILD_TOTAL_DEADLINE" (.Values.build.totalDeadline | toString) -}}
+{{- $_ := set $cfg "AIFOLIO_BUILD_POLL_INTERVAL" (.Values.build.pollInterval | toString) -}}
+{{- if eq .Values.build.executor "k8sjob" -}}
+{{- $_ := set $cfg "AIFOLIO_BUILD_K8S_NAMESPACE" .Release.Namespace -}}
+{{- $_ := set $cfg "AIFOLIO_BUILD_K8S_RENDERER_IMAGE" (include "aifolio.rendererImage" .) -}}
+{{- $_ := set $cfg "AIFOLIO_BUILD_K8S_TRANSFER_IMAGE" (include "aifolio.runtimeImage" .) -}}
+{{- $_ := set $cfg "AIFOLIO_BUILD_K8S_SERVICE_ACCOUNT" (include "aifolio.buildServiceAccount" .) -}}
+{{- $pull := .Values.build.imagePullSecrets | default list -}}
+{{- if and .Values.secrets.externalSecret.enabled .Values.secrets.externalSecret.imagePullSecret.enabled -}}
+{{- $pull = append $pull (include "aifolio.pullSecretName" .) -}}
+{{- end -}}
+{{- with $pull -}}{{ $_ := set $cfg "AIFOLIO_BUILD_K8S_IMAGE_PULL_SECRETS" (join "," .) -}}{{- end -}}
+{{- $_ := set $cfg "AIFOLIO_BUILD_TRANSFER_URL" (printf "http://%s-api.%s.svc:%d" $fullname .Release.Namespace (int .Values.service.port)) -}}
+{{- end -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $fullname }}-config
+  labels:
+    {{- include "aifolio.labels" . | nindent 4 }}
+data:
+  {{- range $k, $v := $cfg }}
+  {{ $k }}: {{ $v | toString | quote }}
+  {{- end }}
+  {{- range $k, $v := .Values.config }}
+  {{ $k }}: {{ $v | toString | quote }}
+  {{- end }}

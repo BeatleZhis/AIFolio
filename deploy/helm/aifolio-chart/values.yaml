@@ -1,0 +1,240 @@
+# Default values for aifolio-chart.
+#
+# The defaults are self-contained: the chart creates the PostgreSQL cluster
+# (CloudNativePG) and asks External Secrets Operator for the application
+# secrets. Turn either off when your platform already provides it.
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: ghcr.io/beatlezhis/aifolio
+  # Defaults to the chart's appVersion, which follows the release.
+  tag: ""
+  # A digest pins the image exactly and takes precedence over the tag.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+rendererImage:
+  repository: ghcr.io/beatlezhis/aifolio-renderer
+  # Defaults to image.tag, then to appVersion.
+  tag: ""
+  digest: ""
+
+imagePullSecrets: []
+# Names of existing dockerconfigjson secrets. The GitHub Packages are private.
+
+hosts:
+  # The application host (API, MCP, dashboard) and the public reader host.
+  # On the reader host the service answers nothing but /d/*, /healthz and /readyz.
+  app: aifolio.example.com
+  reader: read.aifolio.example.com
+  # Set to false only when TLS terminates somewhere that speaks plain HTTP.
+  tls: true
+
+service:
+  port: 8080
+  annotations: {}
+
+# Every non-secret AIFOLIO_* setting of the service can go here; it is
+# written to the ConfigMap as is and overrides the chart's computed defaults.
+config: {}
+#  AIFOLIO_MAX_QUEUED: "20"
+#  AIFOLIO_BUILD_MAX_RUNNING: "4"
+
+storage:
+  metaDriver: postgres          # postgres | sqlite
+  blobs: s3                     # s3 | postgres | disk
+  s3:
+    endpoint: http://minio.minio.svc:9000
+    bucket: aifolio
+    region: us-east-1
+    pathStyle: true
+
+# PostgreSQL cluster (CloudNativePG). When enabled, the service takes its
+# connection string from the cluster's "<name>-app" secret, so no database
+# secret is needed in the secret store.
+postgres:
+  enabled: true
+  instances: 2
+  storage: 10Gi
+  storageClass: ""
+  database: aifolio
+  backup: {}
+  #  barmanObjectStore:
+  #    destinationPath: s3://aifolio-backups/postgres
+  #    endpointURL: http://minio.minio.svc:9000
+  #    wal:
+  #      compression: gzip
+  #  retentionPolicy: 14d
+
+# Secrets never live in values. Either External Secrets Operator writes the
+# application Secret, or you create it yourself and name it here.
+secrets:
+  existingSecret: ""
+  externalSecret:
+    enabled: true
+    apiVersion: external-secrets.io/v1beta1
+    refreshInterval: 1h
+    secretStore:
+      kind: ClusterSecretStore
+      name: vault
+    # One object in the store holds every key. Each entry is "KEY" or
+    # "KEY=LOCAL_NAME" and lands in the Secret as AIFOLIO_<name>. The chart
+    # checks that the enabled features have their keys listed here.
+    remoteKey: applications/aifolio
+    keys:
+      - TRANSFER_SECRET
+      - AUTH_SESSION_SECRET
+      - BLOB_S3_ACCESS_KEY
+      - BLOB_S3_SECRET_KEY
+      # - META_POSTGRES_DSN      # only when postgres.enabled is false
+      # - OIDC_CLIENT_SECRET     # when the oidc login is enabled
+      # - LDAP_BIND_PASSWORD     # when LDAP binds with a service account
+    # An optional dockerconfigjson pull secret built from the same store.
+    imagePullSecret:
+      enabled: false
+      remoteKey: applications/aifolio
+      property: REGISTRY_DOCKERCONFIGJSON
+
+auth:
+  sessionTTL: 720h
+  # Login methods for the dashboard: oidc, ldap.
+  loginProviders: []
+  adminEmails: []
+  oidc:
+    issuer: ""
+    clientId: ""
+    roleClaim: groups
+    allowSignup: true
+  ldap:
+    url: ""
+    baseDn: ""
+    bindDn: ""
+    userFilter: "(uid=%s)"
+    groupBaseDn: ""
+    groupFilter: "(member=%s)"
+    # Group name (or DN) to role.
+    roleGroups: {}
+    startTLS: true
+
+build:
+  # k8sjob runs every render as an isolated Job; local renders in the worker
+  # process with the renderer image and gives no isolation.
+  executor: k8sjob
+  maxRunning: 2
+  renderTimeout: 120s
+  totalDeadline: 600s
+  pollInterval: 3s
+  # Pull secrets for render Jobs.
+  imagePullSecrets: []
+
+api:
+  replicas: 2
+  logLevel: info
+  annotations: {}
+  podAnnotations: {}
+  podLabels: {}
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { cpu: "1", memory: 256Mi }
+  extraVolumes: []
+  extraVolumeMounts: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+
+worker:
+  replicas: 1
+  # The k8sjob executor needs only the service binary.
+  image:
+    repository: ghcr.io/beatlezhis/aifolio
+    tag: ""
+    digest: ""
+  podAnnotations: {}
+  podLabels: {}
+  resources:
+    requests: { cpu: 20m, memory: 64Mi }
+    limits: { cpu: 500m, memory: 256Mi }
+  extraVolumes: []
+  extraVolumeMounts: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+rbac:
+  create: true
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+  seccompProfile:
+    type: RuntimeDefault
+
+podDisruptionBudget:
+  create: true
+  minAvailable: 1
+
+networkPolicy:
+  enabled: true
+  # Namespace of the ingress controller allowed to reach the application.
+  ingressNamespace: ingress-nginx
+  # Namespace of the Gateway allowed to reach both hosts (httpRoute.enabled).
+  gatewayNamespace: ""
+  # Namespace of an in-cluster S3 service the service may write to.
+  s3Namespace: minio
+  extraIngress: []
+  extraEgress: []
+
+# Kubernetes Ingress: one object for the application host, one for the
+# reader host. The reader object strips credentials at the edge.
+ingress:
+  enabled: false
+  className: nginx
+  annotations: {}
+  reader:
+    annotations:
+      nginx.ingress.kubernetes.io/configuration-snippet: |
+        more_clear_headers "Cookie" "Authorization";
+      nginx.ingress.kubernetes.io/proxy-hide-headers: "Set-Cookie"
+  tls: []
+  #  - secretName: aifolio-tls
+  #    hosts: [aifolio.example.com, read.aifolio.example.com]
+
+# Gateway API: an HTTPRoute per host attached to Gateways you name. HTTPRoute
+# cannot strip request headers portably; on the reader host the service itself
+# answers nothing but the reader, and session cookies are host-only.
+httpRoute:
+  enabled: false
+  apiVersion: gateway.networking.k8s.io/v1
+  annotations: {}
+  # required when enabled, for example:
+  #  - name: edge
+  #    namespace: gateways
+  #    sectionName: https
+  parentRefs: []
+  # Implementation-specific filters for the reader route (header removal
+  # policies and the like), passed through as written.
+  readerFilters: []
+  gateway:
+    create: false
+    name: ""
+    className: nginx
+    annotations: {}
+    # TLS for both listeners when the Gateway is created here.
+    tlsSecretName: ""
+
+serviceMonitor:
+  enabled: false
+  interval: 30s
+  labels: {}

@@ -23,6 +23,9 @@ AIFOLIO_AUTH_SESSION_SECRET="$(openssl rand -hex 32)" go run ./cmd/aifolio serve
 docker build --target runtime  -t aifolio:dev .          # API, worker, CLI (distroless); нужен BuildKit
 docker build --target renderer -t aifolio-renderer:dev . # то же + Quarto, vendor-ассеты, seccomp-обёртка
 kubectl kustomize deploy/k8s                             # проверка манифестов без кластера
+
+# Helm-чарт: рендер во всех сочетаниях и строгая проверка по схемам Kubernetes и CRD
+deploy/helm/test-render.sh && deploy/helm/validate-schemas.sh
 ```
 
 Если в песочнице нет записи в кэш Go, направьте `GOMODCACHE`/`GOCACHE`/`GOPATH` в доступный каталог — поведение команды не меняется.
@@ -49,6 +52,9 @@ kubectl kustomize deploy/k8s                             # проверка ма
 | `internal/accounts` | Пользователи, внешние identity, подключения (PAT/OAuth/системное) |
 | `internal/onboarding` | Встроенный документ «Знакомство с AIFolio» |
 | `tools/vendor` | Скачивание закреплённых JS-ассетов при сборке образа |
+| `deploy/helm` | Helm-чарт `aifolio-chart`, примеры values, проверки рендера и схем |
+| `deploy/k8s` | Kustomize-набор для быстрой проверки без чарта |
+| `.github/workflows` | `images` — сборка и публикация образов; `chart` — проверка и публикация чарта |
 
 Поток: `api` (аутентификация) → `mcpserver` или JSON → `artifacts.Service` → `store`; `worker` забирает сборку → исполнитель → `render` → transfer-эндпоинты → переключение `published_build`.
 
@@ -76,7 +82,8 @@ kubectl kustomize deploy/k8s                             # проверка ма
 - Страница весит 9–12 МБ: в неё встраиваются Plotly, Vega и MathJax из `deploy/renderer/vendor.lock.json`. Контрольные суммы Quarto берите из `checksums.txt` релиза, не переписывайте вручную.
 - `render.Run` сам находит `/opt/vendor` в образе; вне образа задайте `AIFOLIO_BUILD_VENDOR_DIR`.
 - Образы публикует workflow `images`: ветки `dev**` — тег с полным хэшем коммита, тег `vX.Y.Z` — `X.Y.Z` и `latest`. Пакеты называются строчными: `ghcr.io/beatlezhis/aifolio` и `ghcr.io/beatlezhis/aifolio-renderer`. Dockerfile требует BuildKit: стадия сборки кросс-компилирует Go на машине сборки, чтобы мультиархитектурная сборка не шла под эмуляцией.
-- Манифесты k8s проверены только сборкой kustomize, кластером — нет.
+- Чарт называется `aifolio-chart` и публикуется в `ghcr.io/beatlezhis/aifolio-chart`: имя должно совпадать с последним сегментом пути OCI, а `beatlezhis/aifolio` уже занято образами. `version` в `Chart.yaml` обязана равняться тегу релиза, иначе публикация отказывает. Helm 4 публикует только архивы (`.tgz`). Секретные значения в values не появляются никогда: либо `ExternalSecret`, либо `secrets.existingSecret`. Изменение шаблона проверяйте обоими скриптами из `deploy/helm`: каждый вид ресурса сверяется со схемой своего CRD.
+- Манифесты k8s проверены рендером и схемами, кластером — нет.
 
 ## Agent skills
 

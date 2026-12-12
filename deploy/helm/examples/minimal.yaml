@@ -1,0 +1,28 @@
+# Минимальный рабочий набор: секреты приходят из созданного вами Secret,
+# база и объектное хранилище уже есть, вход через Ingress.
+#
+#   kubectl -n aifolio create secret generic aifolio-env --from-env-file=env
+#   helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
+#     --version 0.1.1 --namespace aifolio --create-namespace -f minimal.yaml
+#
+# В Secret должно быть как минимум:
+#   AIFOLIO_META_POSTGRES_DSN, AIFOLIO_BLOB_S3_ACCESS_KEY, AIFOLIO_BLOB_S3_SECRET_KEY,
+#   AIFOLIO_TRANSFER_SECRET
+hosts:
+  app: aifolio.example.com
+  reader: read.aifolio.example.com
+
+postgres:
+  enabled: false
+
+secrets:
+  externalSecret:
+    enabled: false
+  existingSecret: aifolio-env
+
+ingress:
+  enabled: true
+  className: nginx
+  tls:
+    - secretName: aifolio-tls
+      hosts: [aifolio.example.com, read.aifolio.example.com]

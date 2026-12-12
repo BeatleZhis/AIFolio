@@ -1,0 +1,160 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- /* Scoped to the service's own pods with per-pod policies, so the database
+       operator keeps working without being listed here. */ -}}
+{{- $fullname := include "aifolio.fullname" . -}}
+{{- $np := .Values.networkPolicy }}
+{{- $port := .Values.service.port }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullname }}-api
+  labels:
+    {{- include "aifolio.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "aifolio.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: api
+  policyTypes: [Ingress, Egress]
+  ingress:
+    {{- if .Values.ingress.enabled }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $np.ingressNamespace | quote }}
+      ports:
+        - protocol: TCP
+          port: {{ $port }}
+    {{- end }}
+    {{- if and .Values.httpRoute.enabled $np.gatewayNamespace }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $np.gatewayNamespace | quote }}
+      ports:
+        - protocol: TCP
+          port: {{ $port }}
+    {{- end }}
+    # Render Jobs fetch sources and upload results.
+    - from:
+        - podSelector:
+            matchLabels:
+              app: aifolio-build
+      ports:
+        - protocol: TCP
+          port: {{ $port }}
+    {{- with $np.extraIngress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+  egress:
+    {{- if .Values.postgres.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ $fullname }}-pg
+      ports:
+        - protocol: TCP
+          port: 5432
+    {{- end }}
+    {{- if and (eq .Values.storage.blobs "s3") $np.s3Namespace }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $np.s3Namespace | quote }}
+      ports:
+        - protocol: TCP
+          port: {{ $np.s3Port | default 9000 }}
+    {{- end }}
+    # OIDC discovery, JWKS and the token endpoint.
+    - ports:
+        - protocol: TCP
+          port: 443
+    # Name resolution for the database, object storage and the identity provider.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- with $np.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullname }}-worker
+  labels:
+    {{- include "aifolio.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "aifolio.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: worker
+  policyTypes: [Egress]
+  egress:
+    # The Kubernetes API (render Jobs) and the database.
+    - ports:
+        - protocol: TCP
+          port: 443
+    {{- if .Values.postgres.enabled }}
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ $fullname }}-pg
+      ports:
+        - protocol: TCP
+          port: 5432
+    {{- end }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- with $np.extraEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $fullname }}-build
+  labels:
+    {{- include "aifolio.labels" . | nindent 4 }}
+    app.kubernetes.io/component: build
+spec:
+  podSelector:
+    matchLabels:
+      app: aifolio-build
+  policyTypes: [Egress]
+  egress:
+    # The transfer containers talk to the API only. The render container
+    # shares their network namespace and is kept offline by its seccomp
+    # filter instead: a policy cannot tell the containers of a pod apart.
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "aifolio.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: api
+      ports:
+        - protocol: TCP
+          port: {{ $port }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+{{- end }}

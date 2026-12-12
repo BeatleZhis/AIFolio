@@ -1,0 +1,77 @@
+{{- if .Values.ingress.enabled }}
+{{- $fullname := include "aifolio.fullname" . -}}
+{{- /* Sizes and timeouts that every controller-specific annotation may override. */ -}}
+{{- $defaults := dict "nginx.ingress.kubernetes.io/proxy-body-size" "64m" "nginx.ingress.kubernetes.io/proxy-read-timeout" "180" }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "aifolio.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+  annotations:
+    {{- range $k, $v := mergeOverwrite (deepCopy $defaults) (.Values.ingress.annotations | default dict) }}
+    {{ $k }}: {{ $v | quote }}
+    {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .Values.ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.hosts.app | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullname }}-api
+                port:
+                  name: http
+{{- if .Values.hosts.reader }}
+---
+# The public host strips credentials at the edge: a reader request never
+# carries a session cookie or a bearer token into the application.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ $fullname }}-reader
+  labels:
+    {{- include "aifolio.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+  annotations:
+    {{- range $k, $v := mergeOverwrite (deepCopy $defaults) (.Values.ingress.reader.annotations | default dict) }}
+    {{ $k }}: {{ $v | quote }}
+    {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- with .Values.ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - host: {{ .Values.hosts.reader | quote }}
+      http:
+        paths:
+          - path: /d/
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $fullname }}-api
+                port:
+                  name: http
+          - path: /healthz
+            pathType: Exact
+            backend:
+              service:
+                name: {{ $fullname }}-api
+                port:
+                  name: http
+{{- end }}
+{{- end }}

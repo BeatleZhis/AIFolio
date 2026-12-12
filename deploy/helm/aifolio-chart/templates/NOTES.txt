@@ -1,0 +1,34 @@
+AIFolio {{ .Chart.AppVersion }} установлен в пространство имён {{ .Release.Namespace }}.
+
+Проверка:
+  kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ include "aifolio.fullname" . }}-api
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "aifolio.fullname" . }}-worker
+
+Секреты приложения:
+{{- if .Values.secrets.externalSecret.enabled }}
+  ExternalSecret {{ include "aifolio.envSecretName" . }} читает {{ .Values.secrets.externalSecret.remoteKey }}
+  из хранилища {{ .Values.secrets.externalSecret.secretStore.kind }}/{{ .Values.secrets.externalSecret.secretStore.name }}.
+{{- else }}
+  Secret {{ .Values.secrets.existingSecret }} должен существовать до первого запуска.
+{{- end }}
+{{- if .Values.postgres.enabled }}
+База данных: кластер {{ include "aifolio.fullname" . }}-pg; строка подключения берётся из его Secret {{ include "aifolio.fullname" . }}-pg-app.
+{{- else }}
+База данных: внешняя; строка подключения приходит с секретами.
+{{- end }}
+{{- if .Values.ingress.enabled }}
+Вход (Ingress): https://{{ .Values.hosts.app }} и https://{{ .Values.hosts.reader }}
+{{- end }}
+{{- if .Values.httpRoute.enabled }}
+Вход (HTTPRoute): https://{{ .Values.hosts.app }} и https://{{ .Values.hosts.reader }}
+{{- end }}
+{{- if and (not .Values.ingress.enabled) (not .Values.httpRoute.enabled) }}
+Ingress и HTTPRoute выключены: сервис доступен только внутри кластера
+по адресу http://{{ include "aifolio.fullname" . }}-api.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}.
+{{- end }}
+
+Первый токен для агента:
+  kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "aifolio.fullname" . }}-api -- \
+    /aifolio user create --email <email>
+  kubectl -n {{ .Release.Namespace }} exec deploy/{{ include "aifolio.fullname" . }}-api -- \
+    /aifolio token create --email <email> --label <name>
