@@ -20,7 +20,7 @@ AIFOLIO_LDAP_IT=1 go test -run TestLoginAgainstOpenLDAP ./internal/auth/ldap/...
 AIFOLIO_PUBLIC_BASE_URL=http://localhost:8080 AIFOLIO_TRANSFER_SECRET="$(openssl rand -hex 32)" \
 AIFOLIO_AUTH_SESSION_SECRET="$(openssl rand -hex 32)" go run ./cmd/aifolio serve --worker
 
-docker build --target runtime  -t aifolio:dev .          # API, worker, CLI (distroless)
+docker build --target runtime  -t aifolio:dev .          # API, worker, CLI (distroless); нужен BuildKit
 docker build --target renderer -t aifolio-renderer:dev . # то же + Quarto, vendor-ассеты, seccomp-обёртка
 kubectl kustomize deploy/k8s                             # проверка манифестов без кластера
 ```
@@ -75,6 +75,7 @@ kubectl kustomize deploy/k8s                             # проверка ма
 - Лимит ревизий исполняется в момент, когда ревизия прикреплена (успех сборки или мгновенная публикация html); публикуемая ревизия не удаляется, остальные за пределами N становятся надгробиями со статусом `pruned`. У html-артефакта одно тело на ревизию — это учитывает `storedBytes`. Квота: исходник списывается при публикации и при каждом обновлении, результат рендера — при успехе сборки.
 - Страница весит 9–12 МБ: в неё встраиваются Plotly, Vega и MathJax из `deploy/renderer/vendor.lock.json`. Контрольные суммы Quarto берите из `checksums.txt` релиза, не переписывайте вручную.
 - `render.Run` сам находит `/opt/vendor` в образе; вне образа задайте `AIFOLIO_BUILD_VENDOR_DIR`.
+- Образы публикует workflow `images`: ветки `dev**` — тег с полным хэшем коммита, тег `vX.Y.Z` — `X.Y.Z` и `latest`. Пакеты называются строчными: `ghcr.io/beatlezhis/aifolio` и `ghcr.io/beatlezhis/aifolio-renderer`. Dockerfile требует BuildKit: стадия сборки кросс-компилирует Go на машине сборки, чтобы мультиархитектурная сборка не шла под эмуляцией.
 - Манифесты k8s проверены только сборкой kustomize, кластером — нет.
 
 ## Agent skills
