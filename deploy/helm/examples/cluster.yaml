@@ -3,7 +3,7 @@
 # a Gateway.
 #
 #   helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
-#     --version 0.1.9 --namespace aifolio --create-namespace -f cluster.yaml
+#     --version 0.1.10 --namespace aifolio --create-namespace -f cluster.yaml
 mode: cluster
 
 hosts:
