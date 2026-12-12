@@ -28,6 +28,8 @@ spec:
           port: {{ .Values.service.port }}
 {{- if .Values.hosts.reader }}
 ---
+# The reader host may sit behind another Gateway than the application:
+# readerParentRefs names it; empty means the same Gateways as parentRefs.
 # HTTPRoute cannot strip request headers portably. On the reader host the
 # service itself answers nothing but the reader, and session cookies are
 # host-only, so a request that arrives with credentials learns nothing.
@@ -44,7 +46,7 @@ metadata:
   {{- end }}
 spec:
   parentRefs:
-    {{- toYaml $r.parentRefs | nindent 4 }}
+    {{- toYaml ($r.readerParentRefs | default $r.parentRefs) | nindent 4 }}
   hostnames:
     - {{ .Values.hosts.reader | quote }}
   rules:
