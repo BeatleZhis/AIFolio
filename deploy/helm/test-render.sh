@@ -25,6 +25,10 @@ rendered() {
   else
     fail=$((fail + 1)); echo "FAIL: $* — rendered YAML does not parse" >&2
   fi
+  case " $* " in
+    *" config."*) ;; # a setting set by hand in values.config is the user's to name
+    *) known_settings "this set" "$out" ;;
+  esac
   printf '%s\n' "$out"
 }
 
@@ -46,6 +50,21 @@ counts() {
   shift 2
   for spec in "$@"; do count "$desc" "$out" "${spec#*:}" "${spec%:*}"; done
 }
+# known_settings <description> <haystack>: every AIFOLIO_* name the chart
+# sets is read by the service; a renamed setting must fail here, not at runtime.
+known_settings() {
+  local names unknown=""
+  names=$(grep -oE 'AIFOLIO_[A-Z0-9_]+' <<<"$2" | sort -u)
+  for name in $names; do
+    grep -q "\"${name#AIFOLIO_}\"" ../../internal/config/config.go || unknown="$unknown $name"
+  done
+  if [ -n "$unknown" ]; then
+    fail=$((fail + 1)); echo "FAIL: $1 — settings the service does not read:$unknown" >&2
+  else
+    pass=$((pass + 1))
+  fi
+}
+
 # refuses <description> <message fragment> <helm args...>
 refuses() {
   local desc=$1 want=$2 err
@@ -130,20 +149,20 @@ out=$(rendered --set secrets.existingSecret=aifolio-env --set 'auth.loginProvide
 expect "administrator" "$out" 'AIFOLIO_AUTH_LOGIN_PROVIDERS: "password"'
 expect "administrator" "$out" 'AIFOLIO_AUTH_PASSWORD_MAX_FAILURES: "5"'
 expect "administrator" "$out" 'AIFOLIO_AUTH_PASSWORD_LOCK_FOR: "15m"'
-expect "administrator" "$out" "- name: AIFOLIO_BOOTSTRAP_ADMIN_EMAIL"
+expect "administrator" "$out" "- name: AIFOLIO_AUTH_BOOTSTRAP_ADMIN_EMAIL"
 expect "administrator" "$out" 'value: "admin@example.com"'
 expect "administrator" "$out" 'AIFOLIO_AUTH_ADMIN_EMAILS: "admin@example.com"'   # the account is created as administrator
 expect "administrator" "$out" "name: aifolio-admin"
 expect "administrator" "$out" "key: password"
-refuse "administrator" "$out" 'AIFOLIO_BOOTSTRAP_ADMIN_PASSWORD: "'          # a Secret is never rendered as text
+refuse "administrator" "$out" 'AIFOLIO_AUTH_BOOTSTRAP_ADMIN_PASSWORD: "'          # a Secret is never rendered as text
 out=$(rendered --set secrets.existingSecret=aifolio-env --set 'auth.loginProviders={password}' --set auth.admin.enabled=true --set auth.admin.password=devpass123)
 expect "development password" "$out" 'value: "devpass123"'
 refuse "development password" "$out" "secretKeyRef:"
 out=$(rendered -f examples/cluster-minimal.yaml --set auth.admin.enabled=true --set auth.admin.existingSecret=aifolio-admin)
-expect "cluster administrator" "$out" "- name: AIFOLIO_BOOTSTRAP_ADMIN_EMAIL"
+expect "cluster administrator" "$out" "- name: AIFOLIO_AUTH_BOOTSTRAP_ADMIN_EMAIL"
 expect "cluster administrator" "$out" "name: aifolio-admin"
 out=$(rendered -f examples/single-ingress.yaml)
-refuse "nothing enabled" "$out" "AIFOLIO_BOOTSTRAP_ADMIN"
+refuse "nothing enabled" "$out" "AIFOLIO_AUTH_BOOTSTRAP_ADMIN"
 refuse "nothing enabled" "$out" "AIFOLIO_AUTH_PASSWORD_"
 refuses "administrator without a password source" "no source for the password" --set auth.admin.enabled=true
 refuses "administrator with two password sources" "not both" --set auth.admin.enabled=true --set auth.admin.existingSecret=s --set auth.admin.password=devpass123
