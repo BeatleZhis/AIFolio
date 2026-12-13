@@ -329,8 +329,41 @@ func TestEndToEnd(t *testing.T) {
 			t.Fatalf("key reuse with another body must conflict: %s", h.text(res))
 		}
 		res, _ = h.tool("publish_artifact", map[string]any{"content": "x", "format": "markdown", "wait_seconds": 0})
-		if !res.IsError || !strings.HasPrefix(h.text(res), "invalid:") {
-			t.Fatalf("a missing key is invalid: %s", h.text(res))
+		if !res.IsError || !strings.Contains(h.text(res), "idempotency_key") {
+			t.Fatalf("a missing key is refused before the handler: %s", h.text(res))
+		}
+		// The schema is the instruction a model reads before calling: what the
+		// service refuses without is listed as required there. A blind agent once
+		// lost an update because the key was mandatory in the service and
+		// optional in the schema.
+		status, _, body := h.do("POST", "/mcp", h.token, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, nil)
+		var listed struct {
+			Result struct {
+				Tools []struct {
+					Name   string         `json:"name"`
+					Schema map[string]any `json:"inputSchema"`
+				} `json:"tools"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal([]byte(body), &listed); err != nil || status != http.StatusOK {
+			t.Fatalf("tools/list: %d %v", status, err)
+		}
+		seen := 0
+		for _, tool := range listed.Result.Tools {
+			if tool.Name != "publish_artifact" && tool.Name != "update_artifact" {
+				continue
+			}
+			seen++
+			for _, r := range tool.Schema["required"].([]any) {
+				if r == "idempotency_key" {
+					goto next
+				}
+			}
+			t.Fatalf("%s: the schema must list idempotency_key as required: %v", tool.Name, tool.Schema["required"])
+		next:
+		}
+		if seen != 2 {
+			t.Fatalf("both publishing tools must be listed, saw %d", seen)
 		}
 	})
 

@@ -58,7 +58,7 @@ func New(d Deps) http.Handler {
 		Content        string `json:"content" jsonschema:"The document to publish. markdown: Markdown text. qmd: Quarto source (plain fenced code blocks only; executable cells are disabled). html: one complete self-contained HTML page."`
 		Format         string `json:"format" jsonschema:"One of markdown, qmd, html."`
 		Title          string `json:"title,omitempty" jsonschema:"Display title. Defaults to the front-matter title, else Untitled."`
-		IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"Unique per attempt, e.g. a slug plus date. A retry with the same key returns the same build instead of a duplicate."`
+		IdempotencyKey string `json:"idempotency_key" jsonschema:"Required, 1-128 characters, unique per attempt, e.g. a slug plus date. A retry with the same key returns the same build instead of a duplicate."`
 		WaitSeconds    *int   `json:"wait_seconds,omitempty" jsonschema:"Seconds to wait for the render before returning, 0-120 (default 15)."`
 	}
 	publishDoc := `Publish a new artifact and get its permanent public link. ` + toolDocs +
@@ -88,7 +88,7 @@ func New(d Deps) http.Handler {
 		BaseVersion    int64  `json:"base_version" jsonschema:"The artifact's current version (get_artifact). A mismatch is rejected with version_conflict naming the current version; retry with it."`
 		Format         string `json:"format,omitempty" jsonschema:"Changes the format; omit to keep it."`
 		Title          string `json:"title,omitempty" jsonschema:"Changes the title; omit to keep it."`
-		IdempotencyKey string `json:"idempotency_key,omitempty" jsonschema:"Unique per attempt, as for publish_artifact."`
+		IdempotencyKey string `json:"idempotency_key" jsonschema:"Required, 1-128 characters, unique per attempt, as for publish_artifact: a retry with the same key returns the same build instead of a duplicate revision."`
 		WaitSeconds    *int   `json:"wait_seconds,omitempty" jsonschema:"Seconds to wait for the render, 0-120 (default 15)."`
 	}
 	mcp.AddTool(server, &mcp.Tool{Name: "update_artifact", Description: `Update an artifact you own, keeping its link. The previous page stays live until the new revision renders successfully; a failed render changes nothing. ` + toolDocs}, func(ctx context.Context, _ *mcp.CallToolRequest, a updateArgs) (*mcp.CallToolResult, publishOut, error) {
