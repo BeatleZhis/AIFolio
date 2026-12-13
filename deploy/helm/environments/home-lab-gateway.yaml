@@ -1,0 +1,27 @@
+# What the installation needs from its Envoy Gateways, beyond the chart.
+# Applied with kubectl, outside the Helm release: the chart speaks the Gateway
+# API, and this speaks Envoy Gateway's own extension.
+#
+#   kubectl apply -f deploy/helm/environments/home-lab-gateway.yaml
+#
+# Envoy Gateway cuts a request to the backend after 15 seconds by default. A
+# publish that waits for its render (wait_seconds up to 120) outlives that
+# when the queue is busy: the client gets a 504 while the server has already
+# accepted the build. The installed Gateway API CRDs have no rules.timeout yet,
+# so the route timeout is raised here, for the application route only.
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: aifolio-long-calls
+  namespace: aifolio
+  labels:
+    app.kubernetes.io/name: aifolio
+    app.kubernetes.io/part-of: aifolio
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: aifolio
+  timeout:
+    http:
+      requestTimeout: 300s
