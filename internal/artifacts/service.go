@@ -798,8 +798,11 @@ func (s *Service) Rollback(ctx context.Context, p *auth.Principal, artifactID, b
 	}, func() error { return domain.Badf("the public link is closed: restore it first") })
 }
 
-// Read serves the public page. The link itself is the capability.
-func (s *Service) Read(ctx context.Context, artifactID string) (html []byte, etag string, err error) {
+// Read serves the public page. The link itself is the capability. It also
+// returns the artifact's title and format: the reader names the page after
+// the artifact, and whether it may add a visible heading depends on the
+// document having been rendered.
+func (s *Service) Read(ctx context.Context, artifactID string) (html []byte, etag, title string, format domain.Format, err error) {
 	err = s.d.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
 		a, err := q.GetArtifact(ctx, artifactID)
 		if err != nil {
@@ -816,9 +819,10 @@ func (s *Service) Read(ctx context.Context, artifactID string) (html []byte, eta
 			return err
 		}
 		etag = `"` + b.ID + `"`
+		title, format = a.Title, a.Format
 		return nil
 	})
-	return html, etag, err
+	return html, etag, title, format, err
 }
 
 // ---- transfer endpoints ----

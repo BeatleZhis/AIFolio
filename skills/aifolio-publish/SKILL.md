@@ -34,7 +34,7 @@ publish_artifact(
 )
 ```
 
-`title` is metadata for the dashboard and listings; the page shows only what the document itself contains, so give the document its own heading.
+`title` names the browser tab and the link preview wherever the document has no title of its own, and a rendered document with no top-level heading gets it as the visible heading. A title written in the document wins, and an `html` page keeps its own.
 
 `markdown` renders on the server into one self-contained page: headings, tables, fenced code, Mermaid diagrams, `$math$`. Start there. `qmd` adds Quarto features from the front matter (a theme, a table of contents) and takes plain fenced code only — nothing executes. `html` is for a page that needs its own layout or script, fully inline.
 

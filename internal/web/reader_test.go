@@ -6,13 +6,15 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/BeatleZhis/AIFolio/internal/domain"
 )
 
 const sample = "<!doctype html><html><head><title>t</title><style>x</style></head>" +
 	"<body><p>&lt;head&gt; in text</p><script>1</script></body></html>"
 
-func TestWithTheme(t *testing.T) {
-	got := string(withTheme([]byte(sample)))
+func TestDecoratePutsThemeFirstAndLast(t *testing.T) {
+	got := string(decorate([]byte(sample), "T", domain.FormatMarkdown))
 	open := strings.Index(got, "<style id=\"aifolio-theme\">")
 	if open != len("<!doctype html><html><head>") {
 		t.Fatalf("the style must open <head>, it starts at %d:\n%s", open, got[:min(len(got), 160)])
@@ -33,11 +35,102 @@ func TestWithTheme(t *testing.T) {
 	}
 }
 
-func TestWithThemeWithoutHeadLeavesThePageAlone(t *testing.T) {
+func TestDecorateWithoutHeadLeavesThePageAlone(t *testing.T) {
 	for _, page := range []string{"", "<p>no document</p>", "<html><body>headless</body></html>"} {
-		if got := string(withTheme([]byte(page))); got != page {
+		if got := string(decorate([]byte(page), "T", domain.FormatMarkdown)); got != page {
 			t.Fatalf("%q became %q", page, got)
 		}
+	}
+}
+
+// A document without a title of its own used to be named "index" in the
+// browser tab: Quarto names the page after the file. A blind agent noticed it
+// on a live page (#34).
+func TestPageTitleReplacesThePlaceholder(t *testing.T) {
+	page := "<html><head><title>index</title><meta name=\"x\" content=\"y\"><script>var s=\"<title>svg</title>\"</script></head>" +
+		"<body><main class=\"content\"><h2>Only a subheading</h2><p>Text</p></main></body></html>"
+	got := string(decorate([]byte(page), "Отчёт за квартал", domain.FormatMarkdown))
+	for _, want := range []string{
+		"<title>Отчёт за квартал</title><meta property=\"og:title\" content=\"Отчёт за квартал\"><meta name=\"x\" content=\"y\">",
+		"<main class=\"content\"><h1 id=\"aifolio-title\">Отчёт за квартал</h1><h2>Only a subheading</h2>",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in:\n%s", want, got)
+		}
+	}
+	if strings.Count(got, "<title>") != 2 || strings.Count(got, "<title>Отчёт") != 1 || strings.Contains(got, "<title>index</title>") {
+		t.Fatalf("the page title must be set exactly once; got:\n%s", got)
+	}
+	if strings.Count(got, "og:title") != 1 {
+		t.Fatalf("the preview title must be set exactly once; got:\n%s", got)
+	}
+}
+
+func TestPageTitleIsWrittenWhenTheDocumentHasNone(t *testing.T) {
+	page := "<html><head><style>x</style></head><body><p>No title at all</p></body></html>"
+	got := string(decorate([]byte(page), "Заметка", domain.FormatMarkdown))
+	want := "</script><title>Заметка</title><meta property=\"og:title\" content=\"Заметка\"><style>x</style>"
+	if !strings.Contains(got, want) {
+		t.Fatalf("the title must open the document's <head>:\n%s", got[:min(len(got), 400)])
+	}
+	// No <main> to put a heading into: the page is not restructured.
+	if strings.Contains(got, "<h1 id=\"aifolio-title\">") {
+		t.Fatalf("a heading appeared outside <main>:\n%s", got)
+	}
+}
+
+func TestPageTitleKeepsWhatTheAuthorWrote(t *testing.T) {
+	for _, format := range []domain.Format{domain.FormatMarkdown, domain.FormatHTML} {
+		page := "<html><head><title>Мой отчёт</title><meta property=\"og:title\" content=\"Моё\"></head><body><main><h2>x</h2></main></body></html>"
+		if got := string(decorate([]byte(page), "Другой заголовок", format)); got != string(decorate([]byte(page), "", format)) {
+			t.Fatalf("%s: the author's title was replaced:\n%s", format, got)
+		}
+	}
+	// An html artifact is the author's page: it is named, never restructured.
+	page := "<html><head><title>index</title></head><body><div class=\"layout\"><p>x</p></div></body></html>"
+	got := string(decorate([]byte(page), "Дашборд", domain.FormatHTML))
+	if !strings.Contains(got, "<title>Дашборд</title>") || strings.Contains(got, "<h1 id=\"aifolio-title\">") {
+		t.Fatalf("html: named, but not restructured:\n%s", got)
+	}
+}
+
+func TestPageTitleIsEscapedAndTheDefaultStaysQuiet(t *testing.T) {
+	page := "<html><head><title>index</title></head><body><main><p>x</p></main></body></html>"
+	got := string(decorate([]byte(page), "a <b> & \"q\"", domain.FormatMarkdown))
+	for _, want := range []string{"<title>a &lt;b&gt; &amp; &#34;q&#34;</title>", "content=\"a &lt;b&gt; &amp; &#34;q&#34;\""} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in:\n%s", want, got)
+		}
+	}
+	// The service's default names the tab, but is not worth a visible heading.
+	got = string(decorate([]byte(page), "Untitled", domain.FormatMarkdown))
+	if !strings.Contains(got, "<title>Untitled</title>") || strings.Contains(got, "<h1 id=\"aifolio-title\">") {
+		t.Fatalf("the default title must name the tab and stop there:\n%s", got)
+	}
+}
+
+// A page that already has a top-level heading gets no second one.
+func TestPageTitleAddsNoSecondHeading(t *testing.T) {
+	page := "<html><head><title>index</title></head><body><main><h1>Своё</h1></main></body></html>"
+	if got := string(decorate([]byte(page), "Чужое", domain.FormatMarkdown)); strings.Count(got, "<h1") != 1 || strings.Contains(got, "<h1 id=\"aifolio-title\">") {
+		t.Fatalf("a second heading appeared:\n%s", got)
+	}
+}
+
+// Inlined bundles carry "<title>" and "<body>" as strings. They sit past the
+// first elements of <head> and must not be taken for the page's own.
+func TestPageTitleIgnoresTitlesInsideBundles(t *testing.T) {
+	// A long style opens the head; the bundle with its own "<title>" sits past
+	// the window, as it does on a Quarto page.
+	filler := strings.Repeat("x", titleWindow+100)
+	page := "<html><head><style>" + filler + "</style><script>var s=\"<title>svg</title>\"</script></head><body><main><p>x</p></main></body></html>"
+	got := string(decorate([]byte(page), "Настоящий", domain.FormatMarkdown))
+	if !strings.Contains(got, "</script><title>Настоящий</title><meta property=\"og:title\" content=\"Настоящий\"><style>") {
+		t.Fatalf("the title was not written ahead of the document's <head>:\n%s", got[:min(len(got), 300)])
+	}
+	// The bundle's own string is left alone, and the page has one page title.
+	if !strings.Contains(got, "<script>var s=\"<title>svg</title>\"</script>") || strings.Count(got, "og:title") != 1 {
+		t.Fatalf("the bundle's string was taken for the page title:\n%s", got[len(got)-200:])
 	}
 }
 
