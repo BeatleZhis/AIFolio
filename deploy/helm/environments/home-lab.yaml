@@ -1,3 +1,6 @@
+# Образец значений домашней установки для проверок рендера. Развёрнутая копия —
+# values.yaml в gitlab.com/zhis1/homelab/argocd-apps/aifolio (обёрточный чарт Argo
+# CD); окружение меняют там, а этот файл держат согласованным.
 # Mode "single" behind a Kubernetes Ingress. TLS is issued by cert-manager
 # from the Ingress annotation, and external-dns writes the records from the
 # Ingress hosts: nothing is registered by hand.
