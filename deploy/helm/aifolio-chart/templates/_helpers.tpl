@@ -188,8 +188,8 @@ affinity:
 {{- range $es.keys -}}{{ $have = append $have (include "aifolio.secretProperty" (dict "item" .)) -}}{{- end -}}
 {{- $missing := list -}}
 {{- range $need -}}{{ if not (has . $have) -}}{{ $missing = append $missing . -}}{{- end -}}{{- end -}}
-{{- if and $es.enabled $missing -}}
-{{- fail (printf "secrets.externalSecret.keys lacks %s, which the enabled features require" (join ", " $missing)) -}}
+{{- if and $es.enabled (not $es.extract) $missing -}}
+{{- fail (printf "secrets.externalSecret.keys lacks %s, which the enabled features require (or set secrets.externalSecret.extract: true and name the keys as AIFOLIO_* in the store)" (join ", " $missing)) -}}
 {{- end -}}
 {{- $cert := .Values.ingress.certificate.externalSecret -}}
 {{- if $cert.enabled -}}
