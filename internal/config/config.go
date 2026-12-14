@@ -344,74 +344,74 @@ func (c *Config) Validate(role string) error {
 	switch c.Meta.Driver {
 	case "sqlite":
 	case "postgres":
-		need(c.Meta.PostgresDSN != "", "META_POSTGRES_DSN is required")
+		need(c.Meta.PostgresDSN != "", "AIFOLIO_META_POSTGRES_DSN is required")
 	default:
-		errs = append(errs, "META_DRIVER must be sqlite or postgres")
+		errs = append(errs, "AIFOLIO_META_DRIVER must be sqlite or postgres")
 	}
 	switch c.Blob.Driver {
 	case "disk":
 	case "postgres":
-		need(c.Meta.Driver == "postgres", "BLOB_DRIVER=postgres requires META_DRIVER=postgres")
+		need(c.Meta.Driver == "postgres", "AIFOLIO_BLOB_DRIVER=postgres requires AIFOLIO_META_DRIVER=postgres")
 	case "s3":
-		need(c.Blob.S3.Endpoint != "" && c.Blob.S3.Bucket != "", "BLOB_S3_ENDPOINT and BLOB_S3_BUCKET are required")
-		need(c.Blob.S3.AccessKey != "" && c.Blob.S3.SecretKey != "", "BLOB_S3_ACCESS_KEY and BLOB_S3_SECRET_KEY are required")
+		need(c.Blob.S3.Endpoint != "" && c.Blob.S3.Bucket != "", "AIFOLIO_BLOB_S3_ENDPOINT and AIFOLIO_BLOB_S3_BUCKET are required")
+		need(c.Blob.S3.AccessKey != "" && c.Blob.S3.SecretKey != "", "AIFOLIO_BLOB_S3_ACCESS_KEY and AIFOLIO_BLOB_S3_SECRET_KEY are required")
 	default:
-		errs = append(errs, "BLOB_DRIVER must be disk, postgres or s3")
+		errs = append(errs, "AIFOLIO_BLOB_DRIVER must be disk, postgres or s3")
 	}
-	need(c.Blob.InlineMax >= 0, "BLOB_INLINE_MAX must not be negative")
-	need(c.Build.MaxRunning > 0, "BUILD_MAX_RUNNING must be positive")
+	need(c.Blob.InlineMax >= 0, "AIFOLIO_BLOB_INLINE_MAX must not be negative")
+	need(c.Build.MaxRunning > 0, "AIFOLIO_BUILD_MAX_RUNNING must be positive")
 	switch c.Build.Executor {
 	case "local", "k8sjob":
 	default:
-		errs = append(errs, "BUILD_EXECUTOR must be local or k8sjob")
+		errs = append(errs, "AIFOLIO_BUILD_EXECUTOR must be local or k8sjob")
 	}
 	if c.TransferSecret != "" {
-		need(len(c.TransferSecret) >= 32, "TRANSFER_SECRET must be at least 32 characters")
+		need(len(c.TransferSecret) >= 32, "AIFOLIO_TRANSFER_SECRET must be at least 32 characters")
 	}
-	need(c.Auth.Password.MaxFailures >= 0, "AUTH_PASSWORD_MAX_FAILURES must not be negative")
-	need(c.Auth.Password.LockFor >= 0, "AUTH_PASSWORD_LOCK_FOR must not be negative")
+	need(c.Auth.Password.MaxFailures >= 0, "AIFOLIO_AUTH_PASSWORD_MAX_FAILURES must not be negative")
+	need(c.Auth.Password.LockFor >= 0, "AIFOLIO_AUTH_PASSWORD_LOCK_FOR must not be negative")
 	if (c.Auth.BootstrapAdminEmail == "") != (c.Auth.BootstrapAdminPassword == "") {
-		errs = append(errs, "AUTH_BOOTSTRAP_ADMIN_EMAIL and AUTH_BOOTSTRAP_ADMIN_PASSWORD go together")
+		errs = append(errs, "AIFOLIO_AUTH_BOOTSTRAP_ADMIN_EMAIL and AIFOLIO_AUTH_BOOTSTRAP_ADMIN_PASSWORD go together")
 	}
 	if c.Auth.BootstrapAdminEmail != "" {
-		need(strings.Contains(c.Auth.BootstrapAdminEmail, "@"), "AUTH_BOOTSTRAP_ADMIN_EMAIL must be an email")
-		need(password.Valid(c.Auth.BootstrapAdminPassword), "AUTH_BOOTSTRAP_ADMIN_PASSWORD must be 8 to 1024 characters")
+		need(strings.Contains(c.Auth.BootstrapAdminEmail, "@"), "AIFOLIO_AUTH_BOOTSTRAP_ADMIN_EMAIL must be an email")
+		need(password.Valid(c.Auth.BootstrapAdminPassword), "AIFOLIO_AUTH_BOOTSTRAP_ADMIN_PASSWORD must be 8 to 1024 characters")
 	}
 	switch role {
 	case "serve":
-		need(c.PublicBaseURL != "", "PUBLIC_BASE_URL is required")
+		need(c.PublicBaseURL != "", "AIFOLIO_PUBLIC_BASE_URL is required")
 		need(strings.HasPrefix(c.PublicBaseURL, "https://") || strings.HasPrefix(c.PublicBaseURL, "http://"),
-			"PUBLIC_BASE_URL must be an absolute http(s) URL")
+			"AIFOLIO_PUBLIC_BASE_URL must be an absolute http(s) URL")
 		for _, h := range c.PublicHosts {
 			// A host is matched against the Host header as it is: no scheme,
 			// no path, no padding.
 			need(h != "" && !strings.Contains(h, "://") && !strings.ContainsAny(h, "/@ ") && h == strings.TrimSpace(h),
-				"PUBLIC_HOSTS entries must be bare hostnames, got "+strconv.Quote(h))
+				"AIFOLIO_PUBLIC_HOSTS entries must be bare hostnames, got "+strconv.Quote(h))
 		}
 		if c.Auth.DevLoginEmail != "" {
-			need(isLoopback(c.PublicBaseURL), "DEV_LOGIN_EMAIL is only allowed when PUBLIC_BASE_URL is on loopback")
+			need(isLoopback(c.PublicBaseURL), "AIFOLIO_DEV_LOGIN_EMAIL is only allowed when AIFOLIO_PUBLIC_BASE_URL is on loopback")
 		}
 		if len(c.Auth.LoginProviders) > 0 || c.Auth.DevLoginEmail != "" {
-			need(len(c.Auth.SessionSecret) >= 32, "AUTH_SESSION_SECRET must be at least 32 characters when a login provider is enabled")
+			need(len(c.Auth.SessionSecret) >= 32, "AIFOLIO_AUTH_SESSION_SECRET must be at least 32 characters when a login provider is enabled")
 		}
 		for _, p := range c.Auth.LoginProviders {
 			switch p {
 			case "password":
 			case "oidc":
 				need(c.Auth.OIDC.Issuer != "" && c.Auth.OIDC.ClientID != "" && c.Auth.OIDC.ClientSecret != "",
-					"OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET are required")
+					"AIFOLIO_OIDC_ISSUER, AIFOLIO_OIDC_CLIENT_ID and AIFOLIO_OIDC_CLIENT_SECRET are required")
 			case "ldap":
-				need(c.Auth.LDAP.URL != "" && c.Auth.LDAP.BaseDN != "", "LDAP_URL and LDAP_BASE_DN are required")
+				need(c.Auth.LDAP.URL != "" && c.Auth.LDAP.BaseDN != "", "AIFOLIO_LDAP_URL and AIFOLIO_LDAP_BASE_DN are required")
 			default:
-				errs = append(errs, "unknown AUTH_LOGIN_PROVIDERS entry "+p)
+				errs = append(errs, "unknown AIFOLIO_AUTH_LOGIN_PROVIDERS entry "+p)
 			}
 		}
 	case "worker":
 		if c.Build.Executor == "k8sjob" {
 			k := c.Build.K8s
 			need(k.Namespace != "" && k.RendererImage != "" && k.TransferImage != "" && k.TransferURL != "",
-				"BUILD_K8S_NAMESPACE, BUILD_K8S_RENDERER_IMAGE, BUILD_K8S_TRANSFER_IMAGE and BUILD_TRANSFER_URL are required")
-			need(len(c.TransferSecret) >= 32, "TRANSFER_SECRET must be at least 32 characters")
+				"AIFOLIO_BUILD_K8S_NAMESPACE, AIFOLIO_BUILD_K8S_RENDERER_IMAGE, AIFOLIO_BUILD_K8S_TRANSFER_IMAGE and AIFOLIO_BUILD_TRANSFER_URL are required")
+			need(len(c.TransferSecret) >= 32, "AIFOLIO_TRANSFER_SECRET must be at least 32 characters")
 		}
 	}
 	if len(errs) > 0 {

@@ -3,7 +3,7 @@
 # an Ingress and HTTPRoutes.
 #
 #   helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
-#     --version 0.1.18 --namespace aifolio --create-namespace -f single.yaml
+#     --version 0.1.19 --namespace aifolio --create-namespace -f single.yaml
 mode: single
 
 hosts:
@@ -36,8 +36,8 @@ secrets:
       name: vault
     remoteKey: applications/aifolio
     keys:
-      - AUTH_SESSION_SECRET
-      - OIDC_CLIENT_SECRET
+      - AIFOLIO_AUTH_SESSION_SECRET
+      - AIFOLIO_OIDC_CLIENT_SECRET
 
 ingress:
   enabled: true

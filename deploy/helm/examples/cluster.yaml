@@ -3,7 +3,7 @@
 # a Gateway.
 #
 #   helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
-#     --version 0.1.18 --namespace aifolio --create-namespace -f cluster.yaml
+#     --version 0.1.19 --namespace aifolio --create-namespace -f cluster.yaml
 mode: cluster
 
 hosts:
@@ -29,11 +29,11 @@ secrets:
       name: vault
     remoteKey: applications/aifolio
     keys:
-      - TRANSFER_SECRET
-      - AUTH_SESSION_SECRET
-      - BLOB_S3_ACCESS_KEY
-      - BLOB_S3_SECRET_KEY
-      - OIDC_CLIENT_SECRET
+      - AIFOLIO_TRANSFER_SECRET
+      - AIFOLIO_AUTH_SESSION_SECRET
+      - AIFOLIO_BLOB_S3_ACCESS_KEY
+      - AIFOLIO_BLOB_S3_SECRET_KEY
+      - AIFOLIO_OIDC_CLIENT_SECRET
     imagePullSecret:
       enabled: true
 

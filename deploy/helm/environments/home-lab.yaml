@@ -81,6 +81,6 @@ networkPolicy:
 # The home lab: one pod on the NFS storage class, reached at the addresses
 # above, on the images of the chart's release.
 secrets:
-  # Holds AUTH_SESSION_SECRET for the dashboard login. The single mode needs
+  # Holds AIFOLIO_AUTH_SESSION_SECRET for the dashboard login. The single mode needs
   # nothing else: renders never leave the process.
   existingSecret: aifolio-env

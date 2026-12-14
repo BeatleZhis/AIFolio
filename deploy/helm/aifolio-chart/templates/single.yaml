@@ -79,7 +79,7 @@ spec:
           # The renderer image enters through the seccomp wrapper, which denies
           # the whole process the network. This pod listens on TCP, so it
           # starts the binary itself; the wrapper reaches Quarto alone, as a
-          # subprocess (BUILD_WRAPPER).
+          # subprocess (AIFOLIO_BUILD_WRAPPER).
           command: ["/usr/local/bin/aifolio"]
           # The API and the build worker share the process.
           args: ["serve", "--worker"]
