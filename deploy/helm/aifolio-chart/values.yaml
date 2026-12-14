@@ -127,26 +127,27 @@ secrets:
     secretStore:
       kind: ClusterSecretStore
       name: vault
-    # One object in the store holds every key. Each entry is "KEY" or
-    # "KEY=LOCAL_NAME" and lands in the Secret as AIFOLIO_<name>. The chart
-    # checks that the enabled features have their keys listed here.
+    # One object in the store holds every secret. No keys listed here means the
+    # whole object is taken (dataFrom.extract): its properties become the keys
+    # of the Secret, and envFrom hands each one to the container as an
+    # environment variable — name them AIFOLIO_* in the store. The chart cannot
+    # check keys it does not see.
+    #
+    # Listing keys maps chosen properties instead: each entry is "KEY" or
+    # "KEY=LOCAL_NAME" and lands in the Secret as AIFOLIO_<name>; the chart then
+    # checks that the enabled features have their keys listed.
     remoteKey: applications/aifolio
-    # Take the whole object at remoteKey: every property becomes a key of the
-    # Secret. When those keys are already environment variables (AIFOLIO_*),
-    # the pods read them through envFrom and nothing else is needed; keys is
-    # then ignored and the chart cannot check what the object holds.
-    extract: false
     # Optional target.template.data for an object with short key names: a map
     # from the Secret key to the template, e.g.
     #   AIFOLIO_AUTH_SESSION_SECRET: '{{ .AUTH_SESSION_SECRET }}'
     template: {}
-    keys:
-      - AUTH_SESSION_SECRET
-      # - OIDC_CLIENT_SECRET     # when the oidc login is enabled
-      # - LDAP_BIND_PASSWORD     # when LDAP binds with a service account
-      # Cluster mode adds: TRANSFER_SECRET, BLOB_S3_ACCESS_KEY,
-      # BLOB_S3_SECRET_KEY and, without the bundled PostgreSQL,
-      # META_POSTGRES_DSN.
+    keys: []
+    #  - AUTH_SESSION_SECRET
+    #  - OIDC_CLIENT_SECRET     # when the oidc login is enabled
+    #  - LDAP_BIND_PASSWORD     # when LDAP binds with a service account
+    # Cluster mode adds: TRANSFER_SECRET, BLOB_S3_ACCESS_KEY,
+    # BLOB_S3_SECRET_KEY and, without the bundled PostgreSQL,
+    # META_POSTGRES_DSN.
     # An optional dockerconfigjson pull secret built from the same store, for
     # installations whose packages are private.
     imagePullSecret:
