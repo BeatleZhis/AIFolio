@@ -196,7 +196,20 @@ helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
 - `ingress.enabled` — два Ingress: приложение и reader. На reader'е сервис сам отвечает только на `/d/*`, `/healthz` и `/readyz`, а cookie сессии host-only. Срезание `Cookie` и `Authorization` на краю — опция: ingress-nginx по умолчанию отклоняет `configuration-snippet`, поэтому эту аннотацию добавляют, включив snippets на контроллере.
 - `httpRoute.enabled` — два `HTTPRoute` с `parentRefs` на ваши Gateway. Читательский хост может выходить через другой Gateway, чем приложение: например, документ — через публичный, дашборд — через внутренний (`httpRoute.readerParentRefs`). Публичный Gateway, который принимает маршруты только из отмеченных пространств, требует метки на пространстве релиза (`kubectl label namespace aifolio envoy-gateway/expose=public`).
 
-Долгие вызовы MCP (публикация с ожиданием сборки — до 120 секунд) переживает не любой шлюз: Envoy Gateway обрывает запрос через 15 секунд ответом `504 upstream request timeout`, хотя сервер уже принял сборку. Поля `rules.timeout` в установленных CRD Gateway API ещё нет, поэтому на домашней установке таймаут маршрута поднят политикой самого Envoy Gateway — [`deploy/helm/environments/home-lab-gateway.yaml`](deploy/helm/environments/home-lab-gateway.yaml); она применяется kubectl отдельно от релиза. `HTTPRoute` не умеет портабельно убирать заголовки запроса, поэтому на публичном хосте полагаются на сам сервис. Свои фильтры реализации — через `httpRoute.readerFilters`.
+Долгие вызовы MCP (публикация с ожиданием сборки — до 120 секунд) переживает не всякий шлюз: Envoy Gateway обрывает запрос через 15 секунд ответом `504 upstream request timeout`, хотя сервер уже принял сборку. Поля `rules.timeout` в установленных CRD Gateway API ещё нет, поэтому таймаут маршрута поднят политикой самого Envoy Gateway — `BackendTrafficPolicy`; образец лежит в [`deploy/helm/environments/home-lab-gateway.yaml`](deploy/helm/environments/home-lab-gateway.yaml).
+
+### Домашняя установка
+
+Установка `artifacts.beatlezhis.ru` управляется Argo CD из GitLab-проекта [`zhis1/homelab/argocd-apps/aifolio`](https://gitlab.com/zhis1/homelab/argocd-apps/aifolio): обёрточный чарт с объектами, которых нет в чарте сервиса (метка пространства для публичного шлюза, статический том на NFS, таймаут маршрута), а под `charts/aifolio-chart` — копия чарта сервиса из тега релиза: пакет в ghcr закрытый, Argo CD его не скачает. Values не закрепляют тег образа, поэтому версия установки — это версия копии.
+
+Перевод на новый релиз — одна команда; она берёт чарт из тега, заменяет копию, поднимает `appVersion` и проверяет рендер:
+
+```bash
+deploy/homelab/argocd-sync.sh vX.Y.Z          # подготовить коммит
+deploy/homelab/argocd-sync.sh vX.Y.Z --push   # подготовить, закоммитить и отправить
+```
+
+Арго CD подхватывает push при следующей сверке. [`deploy/helm/environments/home-lab.yaml`](deploy/helm/environments/home-lab.yaml) остаётся образцом значений для проверок рендера; развёрнутая копия — `values.yaml` в GitLab-проекте, и меняют окружение там.
 
 **Сертификат.** TLS-Secret для Ingress создаёт то, что выпускает сертификаты в кластере: например, cert-manager по аннотации Ingress (пример [single-ingress.yaml](deploy/helm/examples/single-ingress.yaml)). Если сертификаты выпускаются вне кластера и лежат в хранилище — так кладёт wildcard в Vault [lego-vault-sync](https://github.com/BeatleZhis/lego-vault-sync) — чарт достанет его через External Secrets Operator: `ingress.certificate.externalSecret` собирает Secret типа `kubernetes.io/tls` из удалённого объекта, а при необходимости создаёт и ClusterSecretStore под отдельное хранилище сертификатов.
 

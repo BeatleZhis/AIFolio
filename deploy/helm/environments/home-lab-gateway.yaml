@@ -1,8 +1,7 @@
-# What the installation needs from its Envoy Gateways, beyond the chart.
-# Applied with kubectl, outside the Helm release: the chart speaks the Gateway
-# API, and this speaks Envoy Gateway's own extension.
-#
-#   kubectl apply -f deploy/helm/environments/home-lab-gateway.yaml
+# What an installation needs from its Envoy Gateways, beyond the chart: the
+# chart speaks the Gateway API, and this speaks Envoy Gateway's own extension.
+# A reference copy — the home lab carries it as templates/backendtrafficpolicy.yaml
+# of its wrapper chart in gitlab.com/zhis1/homelab/argocd-apps/aifolio.
 #
 # Envoy Gateway cuts a request to the backend after 15 seconds by default. A
 # publish that waits for its render (wait_seconds up to 120) outlives that
