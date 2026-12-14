@@ -150,7 +150,7 @@ docker build --target renderer -t aifolio-renderer:dev --build-arg VERSION="$(gi
 
 ```bash
 helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
-  --version 0.1.14 --namespace aifolio --create-namespace -f values.yaml
+  --version 0.1.15 --namespace aifolio --create-namespace -f values.yaml
 ```
 
 Топологию выбирает один переключатель `mode`, как `VMSingle` и `VMCluster` у Victoria Metrics. Остальное — производное от него: чарт отказывается рендерить настройки, которые режиму противоречат.
@@ -189,6 +189,28 @@ helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
 
 Администратор создаётся сам при старте сервиса — как начальный админ Argo CD: `auth.admin.enabled`, `auth.admin.email` и пароль либо в Secret, который вы создали (`auth.admin.existingSecret`, ключ `password`) — это продакшен, либо прямо в `auth.admin.password` — только для разработки. Пароль всегда равен указанному; после смены Secret перезапустите под. Узнать его: `kubectl -n aifolio get secret aifolio-admin -o jsonpath='{.data.password}' | base64 -d`.
 
+**Вход по LDAP, в том числе FreeIPA.** Каталог ищет пользователя по `userFilter`, группы — по `groupFilter`, и отдаёт роли по `roleGroups` (ключ — имя группы или её полный DN). Сессия привязана к DN пользователя, поэтому смена схемы подключения (`ldap://` + StartTLS на `ldaps://`) вход не ломает.
+
+Для FreeIPA: ваш домен даёт base DN (`dc=example,dc=com`), пользователи лежат в `cn=users,cn=accounts,<base>`, группы — в `cn=groups,cn=accounts,<base>`, участники — в `member`; для поиска нужен сервисный аккаунт с правом читать пользователей и группы (в FreeIPA для этого заводят системную запись в `cn=sysaccounts,cn=etc,<base>`), а его пароль кладут в Secret приложения ключом `LDAP_BIND_PASSWORD` (переменная `AIFOLIO_LDAP_BIND_PASSWORD`).
+
+```yaml
+auth:
+  loginProviders: [password, ldap]
+  ldap:
+    url: ldaps://ipa.example.org:636          # или ldap://ipa.example.org:389 с startTLS: true
+    baseDn: cn=users,cn=accounts,dc=example,dc=com
+    bindDn: uid=svc-aifolio,cn=sysaccounts,cn=etc,dc=example,dc=com
+    userFilter: "(uid=%s)"
+    groupBaseDn: cn=groups,cn=accounts,dc=example,dc=com
+    groupFilter: "(member=%s)"
+    startTLS: false
+    insecureSkipVerify: true                  # сертификат каталога подписан собственным CA FreeIPA
+    roleGroups:
+      admins: admin                           # cn группы → роль AIFolio
+```
+
+`insecureSkipVerify: true` отключает проверку сертификата каталога — это осознанный выбор для самоподписанного сертификата во внутренней сети; по умолчанию проверка включена, а `startTLS` включён. FreeIPA по умолчанию не принимает простой bind без шифрования: `ldap://` без StartTLS он отклонит, поэтому ему нужен `ldaps://` или `startTLS: true`. Список админов можно вести и по атрибуту почты (`auth.adminEmails`), роли из групп дополняют его.
+
 **Ссылки на документы.** Публичная ссылка артефакта — `url` в ответе MCP и кнопка «Открыть» в дашборде — ведёт на читательский хост, если он задан (`hosts.reader`, `AIFOLIO_PUBLIC_HOSTS`); без него читательским хостом становится основной. Схема всегда та же, что у основного адреса.
 
 **Вход: Ingress и HTTPRoute.** Включаются вместе или по отдельности:
@@ -219,7 +241,7 @@ deploy/homelab/argocd-sync.sh vX.Y.Z --push   # подготовить, зако
 source:
   repoURL: ghcr.io/beatlezhis/aifolio-chart
   chart: aifolio-chart
-  targetRevision: 0.1.14
+  targetRevision: 0.1.15
   helm:
     valueFiles: [$values/<приложение>/values.yaml]
 ```
