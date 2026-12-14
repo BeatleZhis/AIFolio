@@ -28,6 +28,7 @@
 {{- with .Values.auth.ldap.groupBaseDn -}}{{ $_ := set $cfg "AIFOLIO_LDAP_GROUP_BASE_DN" . -}}{{- end -}}
 {{- with .Values.auth.ldap.groupFilter -}}{{ $_ := set $cfg "AIFOLIO_LDAP_GROUP_FILTER" . -}}{{- end -}}
 {{- $_ := set $cfg "AIFOLIO_LDAP_STARTTLS" (ternary "true" "false" .Values.auth.ldap.startTLS) -}}
+{{- $_ := set $cfg "AIFOLIO_LDAP_INSECURE_SKIP_VERIFY" (ternary "true" "false" .Values.auth.ldap.insecureSkipVerify) -}}
 {{- $rg := list -}}
 {{- range $g, $r := .Values.auth.ldap.roleGroups -}}{{ $rg = append $rg (printf "%s=%s" $g $r) -}}{{- end -}}
 {{- with $rg -}}{{ $_ := set $cfg "AIFOLIO_LDAP_ROLE_GROUPS" (join "," .) -}}{{- end -}}

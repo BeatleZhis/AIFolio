@@ -93,6 +93,10 @@ auth:
     # Group name (or DN) to role.
     roleGroups: {}
     startTLS: true
+    # Skip the certificate check of the directory's TLS. An explicit choice for
+    # a self-signed directory certificate on an internal network, such as
+    # FreeIPA's own CA; trusting the CA is preferred where the directory allows.
+    insecureSkipVerify: false
 
 # Secret values never live in values. Either External Secrets Operator writes
 # the application Secret, or you create it yourself and name it here. The

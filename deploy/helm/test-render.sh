@@ -186,6 +186,26 @@ out=$(rendered -f examples/single.yaml --set ingress.enabled=false --set "networ
 expect "gateway namespaces" "$out" 'kubernetes.io/metadata.name: "a"'
 expect "gateway namespaces" "$out" 'kubernetes.io/metadata.name: "b"'
 
+echo "== LDAP, as FreeIPA: no certificate check, chosen explicitly =="
+out=$(rendered -f examples/single.yaml --set 'auth.loginProviders={password,ldap}' --set 'secrets.externalSecret.keys={AUTH_SESSION_SECRET,LDAP_BIND_PASSWORD}' \
+  --set auth.ldap.url=ldaps://ipa.example.org \
+  --set 'auth.ldap.baseDn=cn=users\,cn=accounts\,dc=example\,dc=com' \
+  --set 'auth.ldap.bindDn=uid=svc-aifolio\,cn=sysaccounts\,cn=etc\,dc=example\,dc=com' \
+  --set 'auth.ldap.groupBaseDn=cn=groups\,cn=accounts\,dc=example\,dc=com' \
+  --set auth.ldap.startTLS=false --set auth.ldap.insecureSkipVerify=true --set auth.ldap.roleGroups.admin=admin)
+expect "ldap" "$out" 'AIFOLIO_AUTH_LOGIN_PROVIDERS: "password,ldap"'
+expect "ldap" "$out" 'AIFOLIO_LDAP_URL: "ldaps://ipa.example.org"'
+expect "ldap" "$out" 'AIFOLIO_LDAP_BASE_DN: "cn=users,cn=accounts,dc=example,dc=com"'
+expect "ldap" "$out" 'AIFOLIO_LDAP_GROUP_FILTER: "(member=%s)"'
+expect "ldap" "$out" 'AIFOLIO_LDAP_STARTTLS: "false"'
+expect "ldap" "$out" 'AIFOLIO_LDAP_INSECURE_SKIP_VERIFY: "true"'
+expect "ldap" "$out" 'AIFOLIO_LDAP_ROLE_GROUPS: "admin=admin"'
+# The certificate is verified unless the operator says otherwise, and StartTLS stays on by default.
+out=$(rendered -f examples/single.yaml --set 'auth.loginProviders={password,ldap}' --set 'secrets.externalSecret.keys={AUTH_SESSION_SECRET,LDAP_BIND_PASSWORD}' --set auth.ldap.url=ldap://ipa.example.org --set 'auth.ldap.baseDn=cn=users\,cn=accounts\,dc=example\,dc=com' --set 'auth.ldap.bindDn=uid=svc-aifolio\,cn=sysaccounts\,cn=etc\,dc=example\,dc=com')
+expect "ldap defaults" "$out" 'AIFOLIO_LDAP_STARTTLS: "true"'
+expect "ldap defaults" "$out" 'AIFOLIO_LDAP_INSECURE_SKIP_VERIFY: "false"'
+refuses "ldap bind without its password" "lacks LDAP_BIND_PASSWORD" -f examples/single.yaml --set 'auth.loginProviders={password,ldap}' --set auth.ldap.url=ldap://ipa.example.org --set 'auth.ldap.baseDn=cn=users\,cn=accounts\,dc=example\,dc=com' --set 'auth.ldap.bindDn=uid=svc\,cn=sysaccounts\,cn=etc\,dc=example\,dc=com'
+
 echo "== cluster full: PostgreSQL, ESO, Ingress, Gateway API =="
 out=$(rendered -f examples/cluster.yaml)
 counts "cluster" "$out" Deployment:2 Cluster:1 ExternalSecret:2 Ingress:2 HTTPRoute:2 Gateway:1 ServiceMonitor:1 \
