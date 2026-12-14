@@ -248,24 +248,27 @@ out=$(rendered -f examples/cluster-minimal.yaml --namespace prod)
 expect "overrides" "$out" "http://aifolio-api.prod.svc:8080"
 expect "overrides" "$out" 'AIFOLIO_BUILD_K8S_NAMESPACE: "prod"'
 
-echo "== ESO: the whole object at once (extract), keys not listed =="
-out=$(rendered -f examples/single.yaml --set secrets.externalSecret.extract=true --set 'auth.loginProviders={password,ldap}' --set auth.ldap.url=ldaps://ipa.example.org --set 'auth.ldap.baseDn=cn=users\,cn=accounts\,dc=example\,dc=com' --set auth.ldap.bindDn=uid=svc)
+echo "== ESO: no keys means the whole object (dataFrom.extract) =="
+extract=(--set-json 'secrets.externalSecret.keys=[]' --set 'auth.loginProviders={password,ldap}' --set auth.ldap.url=ldaps://ipa.example.org --set 'auth.ldap.baseDn=cn=users\,cn=accounts\,dc=example\,dc=com' --set auth.ldap.bindDn=uid=svc)
+out=$(rendered -f examples/single.yaml "${extract[@]}")
 expect "extract" "$out" "dataFrom:"
 expect "extract" "$out" "- extract:"
 expect "extract" "$out" 'key: "applications/aifolio"'
 refuse "extract" "$out" "secretKey:"
 refuse "extract" "$out" "remoteRef:"
 expect "extract" "$out" "AIFOLIO_LDAP_BIND_DN: \"uid=svc\""
-# extract + keys still does not demand the listed features' properties in keys.
-out=$(rendered -f examples/single.yaml --set secrets.externalSecret.extract=true --set 'auth.loginProviders={password,ldap}' --set auth.ldap.url=ldaps://ipa.example.org --set 'auth.ldap.baseDn=cn=users\,cn=accounts\,dc=example\,dc=com' --set auth.ldap.bindDn=uid=svc --set 'secrets.externalSecret.keys={}')
-expect "extract with empty keys" "$out" "dataFrom:"
+# No keys configured at all (not even empty): still the whole object, no refusal.
+out=$(rendered -f examples/cluster-minimal.yaml --set secrets.existingSecret= --set secrets.externalSecret.enabled=true)
+expect "extract by default" "$out" "dataFrom:"
+expect "extract by default" "$out" "- extract:"
+refuse "extract by default" "$out" "secretKey:"
 # A template maps short property names to the AIFOLIO_* env keys.
-out=$(rendered -f examples/single.yaml --set secrets.externalSecret.extract=true --set-string 'secrets.externalSecret.template.AIFOLIO_AUTH_SESSION_SECRET=from-template')
+out=$(rendered -f examples/single.yaml "${extract[@]}" --set-string 'secrets.externalSecret.template.AIFOLIO_AUTH_SESSION_SECRET=from-template')
 expect "extract template" "$out" "template:"
 expect "extract template" "$out" "engineVersion: v2"
 expect "extract template" "$out" "AIFOLIO_AUTH_SESSION_SECRET: from-template"
-# Without extract the list stays the source of truth and is checked.
-refuses "list without a key" "lacks LDAP_BIND_PASSWORD" -f examples/single.yaml --set 'auth.loginProviders={password,ldap}' --set auth.ldap.url=ldaps://ipa.example.org --set 'auth.ldap.baseDn=cn=users\,cn=accounts\,dc=example\,dc=com' --set auth.ldap.bindDn=uid=svc
+# A listed key set stays the source of truth and is checked.
+refuses "list without a key" "lacks LDAP_BIND_PASSWORD" -f examples/single.yaml --set 'auth.loginProviders={password,ldap}' --set auth.ldap.url=ldap://ipa.example.org --set 'auth.ldap.baseDn=cn=users\,cn=accounts\,dc=example\,dc=com' --set auth.ldap.bindDn=uid=svc
 
 echo "== extra environment: arbitrary env, valueFrom and envFrom sources =="
 out=$(rendered -f examples/single.yaml --set 'extraEnv[0].name=TZ' --set 'extraEnv[0].value=Europe/Moscow' --set 'extraEnv[1].name=HTTP_PROXY' --set 'extraEnv[1].valueFrom.secretKeyRef.name=proxy' --set 'extraEnv[1].valueFrom.secretKeyRef.key=url' --set 'extraEnvFrom[0].secretRef.name=proxy')
@@ -291,7 +294,7 @@ echo "== refusals =="
 refuses "unknown mode" "mode must be single or cluster" --set mode=medium
 refuses "cluster without a secret source" "the cluster mode needs TRANSFER_SECRET" -f examples/cluster-minimal.yaml --set secrets.existingSecret=
 refuses "two secret sources" "not both" -f examples/cluster-minimal.yaml --set secrets.externalSecret.enabled=true
-refuses "cluster missing keys" "lacks TRANSFER_SECRET, META_POSTGRES_DSN" -f examples/cluster-minimal.yaml --set secrets.existingSecret= --set secrets.externalSecret.enabled=true
+refuses "cluster missing keys" "lacks TRANSFER_SECRET, META_POSTGRES_DSN" -f examples/cluster-minimal.yaml --set secrets.existingSecret= --set secrets.externalSecret.enabled=true --set 'secrets.externalSecret.keys={AUTH_SESSION_SECRET}'
 refuses "login without a secret source" "dashboard login needs AUTH_SESSION_SECRET" --set auth.loginProviders='{oidc}'
 refuses "dev login without a session secret" "dev login creates sessions and needs AUTH_SESSION_SECRET" --set config.AIFOLIO_DEV_LOGIN_EMAIL=me@localhost
 refuses "single missing login key" "lacks OIDC_CLIENT_SECRET" -f examples/single.yaml --set secrets.externalSecret.keys='{AUTH_SESSION_SECRET}'
