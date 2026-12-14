@@ -131,6 +131,15 @@ secrets:
     # "KEY=LOCAL_NAME" and lands in the Secret as AIFOLIO_<name>. The chart
     # checks that the enabled features have their keys listed here.
     remoteKey: applications/aifolio
+    # Take the whole object at remoteKey: every property becomes a key of the
+    # Secret. When those keys are already environment variables (AIFOLIO_*),
+    # the pods read them through envFrom and nothing else is needed; keys is
+    # then ignored and the chart cannot check what the object holds.
+    extract: false
+    # Optional target.template.data for an object with short key names: a map
+    # from the Secret key to the template, e.g.
+    #   AIFOLIO_AUTH_SESSION_SECRET: '{{ .AUTH_SESSION_SECRET }}'
+    template: {}
     keys:
       - AUTH_SESSION_SECRET
       # - OIDC_CLIENT_SECRET     # when the oidc login is enabled

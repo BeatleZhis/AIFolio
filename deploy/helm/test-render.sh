@@ -6,6 +6,11 @@ cd "$(dirname "$0")"
 chart=aifolio-chart
 pass=0
 fail=0
+# Counters live in files: rendered() runs inside $(...), and variables set in a
+# subshell never reach the summary — a failing check there used to print FAIL
+# and still leave "failed: 0".
+counters=$(mktemp -d); trap 'rm -rf "$counters"' EXIT
+passes="$counters/pass"; fails="$counters/fail"; : > "$passes"; : > "$fails"
 
 render() { helm template aifolio "$chart" --namespace aifolio "$@"; }
 
@@ -16,14 +21,14 @@ rendered() {
   # A label that slipped out of its labels block would land under metadata.
   problems=$(grep -nE '^  app\.kubernetes\.io/(component|name|instance|part-of|version):' <<<"$out" || true)
   if [ -n "$problems" ]; then
-    fail=$((fail + 1)); echo "FAIL: $* — label outside its labels block:" >&2; echo "$problems" | head -3 >&2
+    echo x >> "$fails"; echo "FAIL: $* — label outside its labels block:" >&2; echo "$problems" | head -3 >&2
   else
-    pass=$((pass + 1))
+    echo x >> "$passes"
   fi
   if ruby -ryaml -e 'YAML.load_stream(STDIN.read)' <<<"$out" > /dev/null 2>&1; then
-    pass=$((pass + 1))
+    echo x >> "$passes"
   else
-    fail=$((fail + 1)); echo "FAIL: $* — rendered YAML does not parse" >&2
+    echo x >> "$fails"; echo "FAIL: $* — rendered YAML does not parse" >&2
   fi
   case " $* " in
     *" config."*) ;; # a setting set by hand in values.config is the user's to name
@@ -33,16 +38,16 @@ rendered() {
 }
 
 expect() {
-  if grep -qF -- "$3" <<<"$2"; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: $1 — missing: $3" >&2; fi
+  if grep -qF -- "$3" <<<"$2"; then echo x >> "$passes"; else echo x >> "$fails"; echo "FAIL: $1 — missing: $3" >&2; fi
 }
 refuse() {
-  if grep -qF -- "$3" <<<"$2"; then fail=$((fail + 1)); echo "FAIL: $1 — unexpected: $3" >&2; else pass=$((pass + 1)); fi
+  if grep -qF -- "$3" <<<"$2"; then echo x >> "$fails"; echo "FAIL: $1 — unexpected: $3" >&2; else echo x >> "$passes"; fi
 }
 # count <description> <haystack> <exact count> <kind>
 count() {
   local got
   got=$(grep -cxE "kind: $4" <<<"$2" || true)
-  if [ "$got" = "$3" ]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: $1 — $4: $got, want $3" >&2; fi
+  if [ "$got" = "$3" ]; then echo x >> "$passes"; else echo x >> "$fails"; echo "FAIL: $1 — $4: $got, want $3" >&2; fi
 }
 # counts <description> <haystack> <Kind:count ...>
 counts() {
@@ -59,9 +64,9 @@ known_settings() {
     grep -q "\"${name#AIFOLIO_}\"" ../../internal/config/config.go || unknown="$unknown $name"
   done
   if [ -n "$unknown" ]; then
-    fail=$((fail + 1)); echo "FAIL: $1 — settings the service does not read:$unknown" >&2
+    echo x >> "$fails"; echo "FAIL: $1 — settings the service does not read:$unknown" >&2
   else
-    pass=$((pass + 1))
+    echo x >> "$passes"
   fi
 }
 
@@ -70,11 +75,11 @@ refuses() {
   local desc=$1 want=$2 err
   shift 2
   if err=$(render "$@" 2>&1 >/dev/null); then
-    fail=$((fail + 1)); echo "FAIL: $desc — rendered, but must be refused" >&2
+    echo x >> "$fails"; echo "FAIL: $desc — rendered, but must be refused" >&2
   elif grep -qF -- "$want" <<<"$err"; then
-    pass=$((pass + 1))
+    echo x >> "$passes"
   else
-    fail=$((fail + 1)); echo "FAIL: $desc — refused without saying '$want': $err" >&2
+    echo x >> "$fails"; echo "FAIL: $desc — refused without saying '$want': $err" >&2
   fi
 }
 
@@ -243,6 +248,25 @@ out=$(rendered -f examples/cluster-minimal.yaml --namespace prod)
 expect "overrides" "$out" "http://aifolio-api.prod.svc:8080"
 expect "overrides" "$out" 'AIFOLIO_BUILD_K8S_NAMESPACE: "prod"'
 
+echo "== ESO: the whole object at once (extract), keys not listed =="
+out=$(rendered -f examples/single.yaml --set secrets.externalSecret.extract=true --set 'auth.loginProviders={password,ldap}' --set auth.ldap.url=ldaps://ipa.example.org --set 'auth.ldap.baseDn=cn=users\,cn=accounts\,dc=example\,dc=com' --set auth.ldap.bindDn=uid=svc)
+expect "extract" "$out" "dataFrom:"
+expect "extract" "$out" "- extract:"
+expect "extract" "$out" 'key: "applications/aifolio"'
+refuse "extract" "$out" "secretKey:"
+refuse "extract" "$out" "remoteRef:"
+expect "extract" "$out" "AIFOLIO_LDAP_BIND_DN: \"uid=svc\""
+# extract + keys still does not demand the listed features' properties in keys.
+out=$(rendered -f examples/single.yaml --set secrets.externalSecret.extract=true --set 'auth.loginProviders={password,ldap}' --set auth.ldap.url=ldaps://ipa.example.org --set 'auth.ldap.baseDn=cn=users\,cn=accounts\,dc=example\,dc=com' --set auth.ldap.bindDn=uid=svc --set 'secrets.externalSecret.keys={}')
+expect "extract with empty keys" "$out" "dataFrom:"
+# A template maps short property names to the AIFOLIO_* env keys.
+out=$(rendered -f examples/single.yaml --set secrets.externalSecret.extract=true --set-string 'secrets.externalSecret.template.AIFOLIO_AUTH_SESSION_SECRET=from-template')
+expect "extract template" "$out" "template:"
+expect "extract template" "$out" "engineVersion: v2"
+expect "extract template" "$out" "AIFOLIO_AUTH_SESSION_SECRET: from-template"
+# Without extract the list stays the source of truth and is checked.
+refuses "list without a key" "lacks LDAP_BIND_PASSWORD" -f examples/single.yaml --set 'auth.loginProviders={password,ldap}' --set auth.ldap.url=ldaps://ipa.example.org --set 'auth.ldap.baseDn=cn=users\,cn=accounts\,dc=example\,dc=com' --set auth.ldap.bindDn=uid=svc
+
 echo "== extra environment: arbitrary env, valueFrom and envFrom sources =="
 out=$(rendered -f examples/single.yaml --set 'extraEnv[0].name=TZ' --set 'extraEnv[0].value=Europe/Moscow' --set 'extraEnv[1].name=HTTP_PROXY' --set 'extraEnv[1].valueFrom.secretKeyRef.name=proxy' --set 'extraEnv[1].valueFrom.secretKeyRef.key=url' --set 'extraEnvFrom[0].secretRef.name=proxy')
 expect "extraEnv" "$out" "name: TZ"
@@ -255,7 +279,7 @@ expect "extraEnvFrom" "$out" "name: proxy"
 # Cluster mode: api, worker and the migration init container all get them.
 out=$(rendered -f examples/cluster-minimal.yaml --set 'extraEnv[0].name=TZ' --set 'extraEnv[0].value=UTC')
 got=$(grep -cF 'name: TZ' <<<"$out" || true)   # api + migrate, worker + migrate
-if [ "$got" = "4" ]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: extraEnv cluster — name: TZ: $got, want 4" >&2; fi
+if [ "$got" = "4" ]; then echo x >> "$passes"; else echo x >> "$fails"; echo "FAIL: extraEnv cluster — name: TZ: $got, want 4" >&2; fi
 # The bootstrap admin and the bundled database still come through as before.
 out=$(rendered -f examples/single.yaml --set auth.admin.enabled=true --set auth.admin.existingSecret=aifolio-admin --set 'extraEnv[0].name=TZ' --set 'extraEnv[0].value=UTC')
 expect "admin with extraEnv" "$out" "name: AIFOLIO_AUTH_BOOTSTRAP_ADMIN_EMAIL"
@@ -274,6 +298,8 @@ refuses "single missing login key" "lacks OIDC_CLIENT_SECRET" -f examples/single
 refuses "no parentRefs" "httpRoute.parentRefs" --set httpRoute.enabled=true
 refuses "external database without a DSN key" "lacks META_POSTGRES_DSN" -f examples/cluster.yaml --set cluster.postgres.enabled=false
 
+pass=$(wc -l < "$passes" | tr -d ' ')
+fail=$(wc -l < "$fails" | tr -d ' ')
 echo
 echo "passed: $pass, failed: $fail"
 [ "$fail" -eq 0 ]
