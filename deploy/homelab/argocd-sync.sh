@@ -73,8 +73,9 @@ cat > "$work/.gitignore" <<'EOF'
 charts/*.tgz
 Chart.lock
 EOF
-# A copy left from the vendored days would hide the published chart.
-rm -rf "$work/charts/aifolio-chart"
+# A copy left from the vendored days would hide the published chart, and a
+# lock file from an earlier run would pin the old version: start clean.
+rm -rf "$work/charts" "$work/Chart.lock"
 
 if git -C "$work" diff --quiet; then
 	echo "already at $tag in $work; nothing to commit"
