@@ -6,14 +6,15 @@
 #
 # The installation is managed by Argo CD from a GitLab project: a wrapper
 # chart that carries objects the service chart has no business knowing
-# (namespace label, the NFS volume, the gateway timeout) and a copy of
-# aifolio-chart under charts/. The copy is there because the chart package in
-# ghcr is private: Argo CD could not pull it. Values pin no image tag, so the
-# version of the installation is the version of that copy.
+# (namespace label, the NFS volume, the gateway timeout) and declares
+# aifolio-chart as a dependency from the public OCI registry
+# oci://ghcr.io/beatlezhis. Nothing is vendored: when charts/ lacks the
+# dependency, Argo CD runs helm dependency build itself and pulls the
+# published package. The package in ghcr must stay public for that.
 #
-# This script takes the chart from a git tag of this repository, replaces the
-# copy, raises appVersion of the wrapper chart and checks that the result
-# renders. Argo CD picks the push up and syncs it.
+# This script raises the dependency version and appVersion in the wrapper
+# chart, checks that the release is published and that the result renders,
+# and with --push sends it. Argo CD picks the push up and syncs it.
 set -euo pipefail
 
 usage() { echo "usage: $0 vX.Y.Z [--push]" >&2; exit 2; }
@@ -25,14 +26,20 @@ version=${tag#v}
 repo=${ARGOCD_APP_REPO:-git@gitlab.com:zhis1/homelab/argocd-apps/aifolio.git}
 work=${ARGOCD_APP_DIR:-"${TMPDIR:-/tmp}/aifolio/argocd-app"}
 root=$(cd "$(dirname "$0")/../.." && pwd)
-exported=$(mktemp -d)
-trap 'rm -rf "$exported"' EXIT
 
-git -C "$root" archive "$tag" deploy/helm/aifolio-chart | tar -x -C "$exported"
-chart="$exported/deploy/helm/aifolio-chart"
-[ -f "$chart/Chart.yaml" ] || { echo "no chart at tag $tag" >&2; exit 1; }
-chart_version=$(awk '/^version:/ { print $2; exit }' "$chart/Chart.yaml")
-[ "$chart_version" = "$version" ] || { echo "chart at $tag is version $chart_version, tag says $version" >&2; exit 1; }
+# Helm writes caches under the home directory by default; keep them beside the
+# clone, so the script also runs where the home directory is read-only.
+helm_home=${TMPDIR:-/tmp}/aifolio/helm
+mkdir -p "$helm_home/cache" "$helm_home/config" "$helm_home/data"
+export HELM_CACHE_HOME="$helm_home/cache" HELM_CONFIG_HOME="$helm_home/config" HELM_DATA_HOME="$helm_home/data"
+
+git -C "$root" rev-parse -q --verify "refs/tags/$tag" > /dev/null || { echo "no tag $tag in $root" >&2; exit 1; }
+# The registry is public; a failed anonymous pull means the release is not
+# published yet, or the package was made private again.
+if ! helm show chart oci://ghcr.io/beatlezhis/aifolio-chart --version "$version" > /dev/null 2>&1; then
+	echo "the chart oci://ghcr.io/beatlezhis/aifolio-chart:$version is not published for anonymous pull" >&2
+	exit 1
+fi
 
 if [ -d "$work/.git" ]; then
 	git -C "$work" fetch -q origin
@@ -42,35 +49,46 @@ else
 	git clone -q "$repo" "$work"
 fi
 
-old=$(awk '/^appVersion:/ { gsub(/"/, "", $2); print $2; exit }' "$work/Chart.yaml")
+# The wrapper chart is written whole: its shape is ours, and sed with a shell
+# variable once left "$version" literally in the file.
+cat > "$work/Chart.yaml" <<EOF
+apiVersion: v2
+name: aifolio
+description: AIFolio — сервис публикации артефактов ИИ через MCP
+type: application
+version: 0.1.0
+appVersion: "$version"
+
+# Инфраструктура, которой нет в чарте сервиса: метка пространства для
+# публичного шлюза, статический том на NFS, таймаут маршрута. Сам сервис —
+# зависимость из публичного реестра ghcr; копии в charts/ нет: Argo CD сам
+# запускает helm dependency build.
+dependencies:
+  - name: aifolio-chart
+    version: "$version"
+    repository: oci://ghcr.io/beatlezhis
+EOF
+cat > "$work/.gitignore" <<'EOF'
+# Скачанное helm dependency build: Argo CD тянет пакет сам.
+charts/*.tgz
+Chart.lock
+EOF
+# A copy left from the vendored days would hide the published chart.
 rm -rf "$work/charts/aifolio-chart"
-cp -R "$chart" "$work/charts/aifolio-chart"
-sed -i.bak -E "s/^appVersion: \".*\"/appVersion: \"$version\"/; s/v$old/v$version/g" "$work/Chart.yaml" && rm -f "$work/Chart.yaml.bak"
-if grep -rn "v$old\b" "$work" --include=*.yaml --include=*.md | grep -v "^$work/charts/" > /dev/null; then
-	echo "the old version is still mentioned outside the vendored chart:" >&2
-	grep -rn "v$old\b" "$work" --include=*.yaml --include=*.md | grep -v "^$work/charts/" >&2
-	exit 1
+
+if git -C "$work" diff --quiet; then
+	echo "already at $tag in $work; nothing to commit"
+	exit 0
 fi
 
-# The vendored chart is also a declared dependency, with its version: without
-# the entry helm lint refuses the wrapper.
-if grep -q '^  - name: aifolio-chart$' "$work/Chart.yaml"; then
-	sed -i.bak -E '/^  - name: aifolio-chart$/{n; s/^    version: .*/    version: $version/;}' "$work/Chart.yaml" && rm -f "$work/Chart.yaml.bak"
-else
-	printf '\ndependencies:\n  - name: aifolio-chart\n    version: %s\n' "$version" >> "$work/Chart.yaml"
-fi
-
-helm lint "$work" > /dev/null
-helm template aifolio "$work" --namespace aifolio > /dev/null
+( cd "$work" && helm dependency build . > /dev/null && helm lint . > /dev/null && helm template aifolio . --namespace aifolio > /dev/null )
+echo "the chart renders; what goes out:"
+git -C "$work" diff --stat | tail -4
 
 git -C "$work" add -A
 git -C "$work" -c user.name="${GIT_AUTHOR_NAME:-BeatleZhis}" -c user.email="${GIT_AUTHOR_EMAIL:-beatlezhis@users.noreply.github.com}" \
-	commit -q -m "AIFolio $tag
-
-Чарт в charts/aifolio-chart заменён на копию из тега $tag репозитория
-BeatleZhis/AIFolio; appVersion обёрточного чарта — $version."
+	commit -q -m "AIFolio $tag"
 echo "committed in $work: $(git -C "$work" log --oneline -1 | cut -c1-80)"
-git -C "$work" show --stat --format= HEAD | tail -4
 
 if [ "$push" = "--push" ]; then
 	git -C "$work" push -q origin main
