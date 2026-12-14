@@ -150,13 +150,13 @@ expect "administrator" "$out" 'AIFOLIO_AUTH_LOGIN_PROVIDERS: "password"'
 expect "administrator" "$out" 'AIFOLIO_AUTH_PASSWORD_MAX_FAILURES: "5"'
 expect "administrator" "$out" 'AIFOLIO_AUTH_PASSWORD_LOCK_FOR: "15m"'
 expect "administrator" "$out" "- name: AIFOLIO_AUTH_BOOTSTRAP_ADMIN_EMAIL"
-expect "administrator" "$out" 'value: "admin@example.com"'
+expect "administrator" "$out" 'value: admin@example.com'
 expect "administrator" "$out" 'AIFOLIO_AUTH_ADMIN_EMAILS: "admin@example.com"'   # the account is created as administrator
 expect "administrator" "$out" "name: aifolio-admin"
 expect "administrator" "$out" "key: password"
 refuse "administrator" "$out" 'AIFOLIO_AUTH_BOOTSTRAP_ADMIN_PASSWORD: "'          # a Secret is never rendered as text
 out=$(rendered --set secrets.existingSecret=aifolio-env --set 'auth.loginProviders={password}' --set auth.admin.enabled=true --set auth.admin.password=devpass123)
-expect "development password" "$out" 'value: "devpass123"'
+expect "development password" "$out" 'value: devpass123'
 refuse "development password" "$out" "secretKeyRef:"
 out=$(rendered -f examples/cluster-minimal.yaml --set auth.admin.enabled=true --set auth.admin.existingSecret=aifolio-admin)
 expect "cluster administrator" "$out" "- name: AIFOLIO_AUTH_BOOTSTRAP_ADMIN_EMAIL"
@@ -242,6 +242,26 @@ expect "overrides" "$out" 'AIFOLIO_MAX_QUEUED: "7"'
 out=$(rendered -f examples/cluster-minimal.yaml --namespace prod)
 expect "overrides" "$out" "http://aifolio-api.prod.svc:8080"
 expect "overrides" "$out" 'AIFOLIO_BUILD_K8S_NAMESPACE: "prod"'
+
+echo "== extra environment: arbitrary env, valueFrom and envFrom sources =="
+out=$(rendered -f examples/single.yaml --set 'extraEnv[0].name=TZ' --set 'extraEnv[0].value=Europe/Moscow' --set 'extraEnv[1].name=HTTP_PROXY' --set 'extraEnv[1].valueFrom.secretKeyRef.name=proxy' --set 'extraEnv[1].valueFrom.secretKeyRef.key=url' --set 'extraEnvFrom[0].secretRef.name=proxy')
+expect "extraEnv" "$out" "name: TZ"
+expect "extraEnv" "$out" "value: Europe/Moscow"
+expect "extraEnv" "$out" "name: HTTP_PROXY"
+expect "extraEnv" "$out" "secretKeyRef:"
+expect "extraEnv" "$out" "key: url"
+expect "extraEnvFrom" "$out" "secretRef:"
+expect "extraEnvFrom" "$out" "name: proxy"
+# Cluster mode: api, worker and the migration init container all get them.
+out=$(rendered -f examples/cluster-minimal.yaml --set 'extraEnv[0].name=TZ' --set 'extraEnv[0].value=UTC')
+got=$(grep -cF 'name: TZ' <<<"$out" || true)   # api + migrate, worker + migrate
+if [ "$got" = "4" ]; then pass=$((pass + 1)); else fail=$((fail + 1)); echo "FAIL: extraEnv cluster — name: TZ: $got, want 4" >&2; fi
+# The bootstrap admin and the bundled database still come through as before.
+out=$(rendered -f examples/single.yaml --set auth.admin.enabled=true --set auth.admin.existingSecret=aifolio-admin --set 'extraEnv[0].name=TZ' --set 'extraEnv[0].value=UTC')
+expect "admin with extraEnv" "$out" "name: AIFOLIO_AUTH_BOOTSTRAP_ADMIN_EMAIL"
+expect "admin with extraEnv" "$out" "name: TZ"
+out=$(rendered -f examples/cluster-minimal.yaml --set cluster.postgres.enabled=true)
+expect "database env" "$out" "name: AIFOLIO_META_POSTGRES_DSN"
 
 echo "== refusals =="
 refuses "unknown mode" "mode must be single or cluster" --set mode=medium

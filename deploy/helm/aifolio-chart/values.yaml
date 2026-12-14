@@ -55,6 +55,20 @@ service:
 config: {}
 #  AIFOLIO_MAX_QUEUED: "20"
 
+# Extra environment variables for the service containers, exactly as a
+# container spec takes them: a value or a valueFrom. The service's own settings
+# go through the fields of this file, and every AIFOLIO_* name can also be set
+# through config; this is for what has no setting there, such as TZ or a proxy.
+extraEnv: []
+#  - name: TZ
+#    value: Europe/Moscow
+#  - name: HTTP_PROXY
+#    valueFrom:
+#      secretKeyRef: {name: proxy, key: url}
+# Extra envFrom sources for the service containers.
+extraEnvFrom: []
+#  - secretRef: {name: proxy}
+
 # Dashboard login, independent of the mode.
 auth:
   sessionTTL: 720h

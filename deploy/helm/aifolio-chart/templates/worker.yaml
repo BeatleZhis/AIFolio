@@ -49,8 +49,8 @@ spec:
           image: {{ include "aifolio.runtimeImage" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: ["worker"]
+          {{- include "aifolio.env" . | nindent 10 }}
           {{- include "aifolio.envFrom" . | nindent 10 }}
-          {{- include "aifolio.postgresEnv" . | nindent 10 }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           resources:

@@ -63,18 +63,41 @@ envFrom:
   - secretRef:
       name: {{ .Values.secrets.existingSecret | default (include "aifolio.envSecretName" .) }}
   {{- end }}
+  {{- with .Values.extraEnvFrom }}
+  {{- toYaml . | nindent 2 }}
+  {{- end }}
 {{- end -}}
 
 {{/* With the bundled cluster the connection string comes from its own secret. */}}
-{{- define "aifolio.postgresEnv" -}}
+{{- define "aifolio.postgresEnvList" -}}
 {{- if and (eq (include "aifolio.mode" .) "cluster") .Values.cluster.postgres.enabled -}}
-env:
-  - name: AIFOLIO_META_POSTGRES_DSN
-    valueFrom:
-      secretKeyRef:
-        name: {{ include "aifolio.fullname" . }}-pg-app
-        key: uri
+- name: AIFOLIO_META_POSTGRES_DSN
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "aifolio.fullname" . }}-pg-app
+      key: uri
 {{- end -}}
+{{- end -}}
+
+{{- define "aifolio.postgresEnv" -}}
+{{- with (include "aifolio.postgresEnvList" .) }}
+env:
+{{- . | nindent 2 }}
+{{- end }}
+{{- end -}}
+
+{{/* The env block of a service container: the bootstrap admin, the bundled
+     database's connection string and the operator's extraEnv. Empty when the
+     container needs none of them. */}}
+{{- define "aifolio.env" -}}
+{{- $env := list -}}
+{{- with (include "aifolio.authEnv" .) }}{{- $env = concat $env (fromYamlArray .) -}}{{- end }}
+{{- with (include "aifolio.postgresEnvList" .) }}{{- $env = concat $env (fromYamlArray .) -}}{{- end }}
+{{- with .Values.extraEnv }}{{- $env = concat $env . }}{{- end }}
+{{- with $env }}
+env:
+{{- toYaml . | nindent 2 }}
+{{- end }}
 {{- end -}}
 
 {{- define "aifolio.imagePullSecrets" -}}
@@ -213,7 +236,7 @@ affinity:
   imagePullPolicy: {{ .root.Values.image.pullPolicy }}
   args: ["migrate"]
   {{- include "aifolio.envFrom" .root | nindent 2 }}
-  {{- include "aifolio.postgresEnv" .root | nindent 2 }}
+  {{- include "aifolio.env" .root | nindent 2 }}
   securityContext:
     {{- toYaml .root.Values.securityContext | nindent 4 }}
   resources:
