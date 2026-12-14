@@ -88,6 +88,7 @@ deploy/helm/test-render.sh && deploy/helm/validate-schemas.sh
 
 ## Известные тонкости
 
+- Переменные окружения в чарте: поля чарта и `config` (любой `AIFOLIO_*` уходит в ConfigMap), секретные — ключами `AIFOLIO_*` в Secret приложения; для остального (`TZ`, прокси) — `extraEnv`/`extraEnvFrom` в контейнерах API, воркера и init-контейнера миграции. Не добавляйте в `extraEnv` то, у чего есть поле: `config` и Secret перекрываются по порядку `envFrom`, и значение из ConfigMap может неожиданно победить.
 - Вход по LDAP настраивается значениями `auth.ldap` (`url`, `baseDn`, `bindDn`, `userFilter`, `groupBaseDn`, `groupFilter`, `startTLS`, `insecureSkipVerify`, `roleGroups`); пароль сервисного аккаунта — в Secret приложения (`LDAP_BIND_PASSWORD` → `AIFOLIO_LDAP_BIND_PASSWORD`). `insecureSkipVerify` — явный выбор для самоподписанного сертификата каталога (FreeIPA), по умолчанию проверка включена; `startTLS` по умолчанию включён, а FreeIPA простой bind без шифрования отклоняет. Группы сопоставляются с ролями по `cn` или полному DN; тесты рендера проверяют, что оба ключа доезжают до ConfigMap.
 - Даты в YAML front matter читаются как временные типы; `documentText` канонизирует их в `YYYY-MM-DD`. Новые допустимые ключи метаданных добавляйте в `metadataKeys`.
 - `wait_seconds`: отсутствует — ждать по умолчанию, `0` — не ждать.

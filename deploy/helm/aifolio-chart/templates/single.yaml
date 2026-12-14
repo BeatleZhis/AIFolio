@@ -83,10 +83,7 @@ spec:
           command: ["/usr/local/bin/aifolio"]
           # The API and the build worker share the process.
           args: ["serve", "--worker"]
-          {{- with (include "aifolio.authEnv" .) }}
-          env:
-            {{- . | trim | nindent 12 }}
-          {{- end }}
+          {{- include "aifolio.env" . | nindent 10 }}
           {{- include "aifolio.envFrom" . | nindent 10 }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
