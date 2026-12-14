@@ -32,7 +32,7 @@ import (
 // fakeQuarto stands in for Quarto: it fails unless the service wrote its
 // configuration and echoes the document into the page.
 const fakeQuarto = "#!/bin/sh\n[ -f _quarto.yml ] || exit 3\n" +
-	"{ printf '<!DOCTYPE html><html><head><title>t</title></head><body>'; cat index.qmd; printf '</body></html>'; } > index.html\n"
+	"{ printf '<!DOCTYPE html><html><head><title>index</title></head><body><main class=\"content\">'; cat index.qmd; printf '</main></body></html>'; } > index.html\n"
 
 type harness struct {
 	t      *testing.T
@@ -946,4 +946,47 @@ func u(raw string) *url.URL {
 		panic(err)
 	}
 	return parsed
+}
+
+// The tab and the link preview carry the artifact's title wherever the document
+// left none — Quarto names an untitled page "index". A rendered document that
+// has no top-level heading at all also gets the title as its visible heading;
+// a page with a heading of its own is left alone, and an html artifact keeps
+// the title its author wrote. A blind agent noticed the "index" tab (#34).
+func TestPageCarriesTheArtifactTitle(t *testing.T) {
+	h := newHarness(t)
+	publish := func(key, format, title, content string) string {
+		h.t.Helper()
+		res, rpcErr := h.tool("publish_artifact", map[string]any{"content": content, "format": format, "title": title, "idempotency_key": key, "wait_seconds": 0})
+		if rpcErr != nil {
+			h.t.Fatal(rpcErr)
+		}
+		out := h.decode(res)
+		if got := h.settle(out.Build.BuildID); got.Status != domain.BuildSucceeded {
+			h.t.Fatalf("%s: build %s (%s)", key, got.Status, got.Error)
+		}
+		status, _, body := h.do("GET", "/d/"+out.Artifact.ArtifactID+"/", "", nil, nil)
+		if status != http.StatusOK {
+			h.t.Fatalf("%s: page status %d", key, status)
+		}
+		return body
+	}
+	page := publish("t1", "markdown", "Отчёт без заголовка", "## Только подзаголовок\n\nТекст.\n")
+	for _, want := range []string{
+		"<title>Отчёт без заголовка</title><meta property=\"og:title\" content=\"Отчёт без заголовка\">",
+		"<main class=\"content\"><h1 id=\"aifolio-title\">Отчёт без заголовка</h1>",
+	} {
+		if !strings.Contains(page, want) {
+			h.t.Fatalf("the page lacks %q:\n%s", want, page)
+		}
+	}
+	// The stand-in renderer prints the document as it is, so a heading reaches
+	// the page as raw HTML, which Markdown allows.
+	if page = publish("t2", "markdown", "Второй", "<h1>Своё</h1>\n\nТекст.\n"); !strings.Contains(page, "<title>Второй</title>") || strings.Contains(page, "<h1 id=\"aifolio-title\">") {
+		h.t.Fatalf("a page with its own heading got a second one:\n%s", page)
+	}
+	page = publish("t3", "html", "Не моё", "<!DOCTYPE html><html><head><title>Авторское</title></head><body><p>x</p></body></html>")
+	if !strings.Contains(page, "<title>Авторское</title>") || strings.Contains(page, "og:title") {
+		h.t.Fatalf("the author's html title was replaced:\n%s", page)
+	}
 }
