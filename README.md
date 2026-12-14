@@ -102,8 +102,8 @@ go run ./cmd/aifolio serve --worker
 |---|---|---|
 | Пароль (email) | люди | `aifolio user set-password --email <email> --password-stdin`; в чарте — `auth.admin` |
 | Личный токен (`afp_…`) | агенты | страница «Подключения» или `aifolio token create`; хранится только sha256 |
-| OIDC (любой IdP, вкл. Keycloak) | вход в дашборд и OAuth 2.1 для `/mcp` | `AIFOLIO_AUTH_LOGIN_PROVIDERS=oidc`, `OIDC_ISSUER/CLIENT_ID/CLIENT_SECRET` |
-| LDAP / AD | вход в дашборд | `AIFOLIO_AUTH_LOGIN_PROVIDERS=ldap`, `LDAP_URL`, `LDAP_BASE_DN`, … |
+| OIDC (любой IdP, вкл. Keycloak) | вход в дашборд и OAuth 2.1 для `/mcp` | `AIFOLIO_AUTH_LOGIN_PROVIDERS=oidc`, `AIFOLIO_OIDC_ISSUER`, `AIFOLIO_OIDC_CLIENT_ID`, `AIFOLIO_OIDC_CLIENT_SECRET` |
+| LDAP / AD | вход в дашборд | `AIFOLIO_AUTH_LOGIN_PROVIDERS=ldap`, `AIFOLIO_LDAP_URL`, `AIFOLIO_LDAP_BASE_DN`, … |
 
 Сервис выступает resource server: MCP-клиент получает токен у IdP (PKCE), сервис проверяет подпись, `iss`, `aud` и срок. Роли берутся из claim `groups` (настраивается; вложенные `realm_access.roles` Keycloak understood). Админы перечисляются в `AIFOLIO_AUTH_ADMIN_EMAILS`.
 
@@ -111,16 +111,16 @@ go run ./cmd/aifolio serve --worker
 
 | Пресет | Переменные | Когда |
 |---|---|---|
-| SQLite + диск (по умолчанию) | `META_DRIVER=sqlite`, `BLOB_DRIVER=disk` | разработка, один узел |
-| Postgres (метаданные) + S3 | `META_DRIVER=postgres`, `BLOB_DRIVER=s3` | прод; исходники и HTML в бакете |
-| Всё в Postgres | `BLOB_DRIVER=postgres` | нет S3, modest объёмы |
+| SQLite + диск (по умолчанию) | `AIFOLIO_META_DRIVER=sqlite`, `AIFOLIO_BLOB_DRIVER=disk` | разработка, один узел |
+| Postgres (метаданные) + S3 | `AIFOLIO_META_DRIVER=postgres`, `AIFOLIO_BLOB_DRIVER=s3` | прод; исходники и HTML в бакете |
+| Всё в Postgres | `AIFOLIO_BLOB_DRIVER=postgres` | нет S3, modest объёмы |
 
-Тела меньше `BLOB_INLINE_MAX` (256 KiB) лежат в строке метаданных, остальные — в blob-сторе; ключи неизменяемые (`documents/<артефакт>/<сборка>/source.qmd`, `results/<сборка>/index.html`).
+Тела меньше `AIFOLIO_BLOB_INLINE_MAX` (256 KiB) лежат в строке метаданных, остальные — в blob-сторе; ключи неизменяемые (`documents/<артефакт>/<сборка>/source.qmd`, `results/<сборка>/index.html`).
 
 ## Конвейер сборки
 
-- `BUILD_EXECUTOR=local` — воркер рендерит сам (разработка, compose). Изоляции от рендера нет.
-- `BUILD_EXECUTOR=k8sjob` — воркер создаёт Job: init `fetch` → `render` (образ с Quarto под seccomp-фильтром без сети) → sidecar `upload`. Контейнеры общаются с внутренним API по HMAC-capability одной сборки (`/internal/builds/{id}/…`, 410 после дедлайна); рендер не получает ни токенов, ни ServiceAccount token.
+- `AIFOLIO_BUILD_EXECUTOR=local` — воркер рендерит сам (разработка, compose). Изоляции от рендера нет.
+- `AIFOLIO_BUILD_EXECUTOR=k8sjob` — воркер создаёт Job: init `fetch` → `render` (образ с Quarto под seccomp-фильтром без сети) → sidecar `upload`. Контейнеры общаются с внутренним API по HMAC-capability одной сборки (`/internal/builds/{id}/…`, 410 после дедлайна); рендер не получает ни токенов, ни ServiceAccount token.
 
 ## Образы и релизы
 
@@ -150,7 +150,7 @@ docker build --target renderer -t aifolio-renderer:dev --build-arg VERSION="$(gi
 
 ```bash
 helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
-  --version 0.1.18 --namespace aifolio --create-namespace -f values.yaml
+  --version 0.1.19 --namespace aifolio --create-namespace -f values.yaml
 ```
 
 Топологию выбирает один переключатель `mode`, как `VMSingle` и `VMCluster` у Victoria Metrics. Остальное — производное от него: чарт отказывается рендерить настройки, которые режиму противоречат.
@@ -162,7 +162,7 @@ helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
 | Образ | renderer: бинарник + Quarto | runtime для API и worker, renderer для Job'ов |
 | Изоляция рендера | Quarto под seccomp-обёрткой `offline` — без сети | Job + seccomp + capability-токен |
 | Отказоустойчивость | перезапуск пода | реплики, PDB, отказ узла |
-| Секреты | не нужны, пока выключен вход в дашборд; с входом — `AUTH_SESSION_SECRET` и пароль администратора | `TRANSFER_SECRET` и ключи хранилища |
+| Секреты | не нужны, пока выключен вход в дашборд; с входом — `AIFOLIO_AUTH_SESSION_SECRET` и пароль администратора | `AIFOLIO_TRANSFER_SECRET` и ключи хранилища |
 
 **Переход между режимами переносит данные из SQLite в PostgreSQL. Инструмента миграции нет:** нужно новое пространство имён и повторная публикация артефактов. Если рост ожидаем, начинайте сразу с `cluster`.
 
@@ -180,7 +180,7 @@ helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
 | `networkPolicy.enabled` | `NetworkPolicy` | оба |
 | `serviceMonitor.enabled` | `ServiceMonitor` для Prometheus Operator | оба |
 
-**Секреты и External Secrets Operator.** Секретные значения никогда не попадают в values. Чарт либо создаёт `ExternalSecret`, который собирает Secret из одного объекта хранилища (`secrets.externalSecret.remoteKey`), либо берёт готовый Secret. Запись в `keys` — это `KEY` или `KEY=LOCAL_NAME`, она попадает в Secret как `AIFOLIO_<имя>`. Чарт отказывается рендериться, если включённой возможности не хватает ключа — например, OIDC без `OIDC_CLIENT_SECRET`. Если объекты в хранилище уже хранят переменные окружения целиком (как `-envs`-объекты других сервисов), перечислять ключи не нужно: пустой `secrets.externalSecret.keys` (по умолчанию) берёт объект через `dataFrom.extract`, его свойства становятся ключами Secret, а поды читают их через `envFrom` — имена должны быть `AIFOLIO_*`. Для коротких имён свойств есть `secrets.externalSecret.template` (это `target.template.data` ESO, например `AIFOLIO_AUTH_SESSION_SECRET: '{{ .AUTH_SESSION_SECRET }}'`). По умолчанию используется API `external-secrets.io/v1`: оператор версии 2 обслуживает только его; для оператора линейки v0.x задайте `secrets.externalSecret.apiVersion: external-secrets.io/v1beta1`. Опционально из того же объекта собирается `imagePullSecret` — для приватных форков пакета.
+**Секреты и External Secrets Operator.** Секретные значения никогда не попадают в values. Чарт либо создаёт `ExternalSecret`, который собирает Secret из одного объекта хранилища (`secrets.externalSecret.remoteKey`), либо берёт готовый Secret. Запись в `keys` — полное имя переменной окружения, например `AIFOLIO_AUTH_SESSION_SECRET`: из объекта берётся свойство с тем же именем, а `AIFOLIO_ИМЯ=СВОЙСТВО` — свойство с другим именем. Имя без `AIFOLIO_` чарт отвергает. Он также отказывается рендериться, если включённой возможности не хватает ключа — например, OIDC без `AIFOLIO_OIDC_CLIENT_SECRET`. Если объекты в хранилище уже хранят переменные окружения целиком (как `-envs`-объекты других сервисов), перечислять ключи не нужно: пустой `secrets.externalSecret.keys` (по умолчанию) берёт объект через `dataFrom.extract`, его свойства становятся ключами Secret, а поды читают их через `envFrom` — имена должны быть `AIFOLIO_*`. Для коротких имён свойств есть `secrets.externalSecret.template` (это `target.template.data` ESO, например `AIFOLIO_AUTH_SESSION_SECRET: '{{ .AUTH_SESSION_SECRET }}'`). По умолчанию используется API `external-secrets.io/v1`: оператор версии 2 обслуживает только его; для оператора линейки v0.x задайте `secrets.externalSecret.apiVersion: external-secrets.io/v1beta1`. Опционально из того же объекта собирается `imagePullSecret` — для приватных форков пакета.
 
 **Вход в дашборд.** Люди входят одним из способов в `auth.loginProviders`:
 
@@ -191,7 +191,7 @@ helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
 
 **Вход по LDAP, в том числе FreeIPA.** Каталог ищет пользователя по `userFilter`, группы — по `groupFilter`, и отдаёт роли по `roleGroups` (ключ — имя группы или её полный DN). Сессия привязана к DN пользователя, поэтому смена схемы подключения (`ldap://` + StartTLS на `ldaps://`) вход не ломает.
 
-Для FreeIPA: ваш домен даёт base DN (`dc=example,dc=com`), пользователи лежат в `cn=users,cn=accounts,<base>`, группы — в `cn=groups,cn=accounts,<base>`, участники — в `member`; для поиска нужен сервисный аккаунт с правом читать пользователей и группы (в FreeIPA для этого заводят системную запись в `cn=sysaccounts,cn=etc,<base>`), а его пароль кладут в Secret приложения ключом `LDAP_BIND_PASSWORD` (переменная `AIFOLIO_LDAP_BIND_PASSWORD`).
+Для FreeIPA: ваш домен даёт base DN (`dc=example,dc=com`), пользователи лежат в `cn=users,cn=accounts,<base>`, группы — в `cn=groups,cn=accounts,<base>`, участники — в `member`; для поиска нужен сервисный аккаунт с правом читать пользователей и группы (в FreeIPA для этого заводят системную запись в `cn=sysaccounts,cn=etc,<base>`), а его пароль кладут в Secret приложения ключом `AIFOLIO_LDAP_BIND_PASSWORD`.
 
 ```yaml
 auth:

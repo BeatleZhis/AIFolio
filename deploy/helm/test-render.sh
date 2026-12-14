@@ -93,8 +93,8 @@ counts "single" "$out" Deployment:1 PersistentVolumeClaim:1 Service:1 ConfigMap:
 for kind in ExternalSecret Cluster Role RoleBinding ServiceAccount Ingress HTTPRoute Gateway PodDisruptionBudget ServiceMonitor; do
   refuse "single" "$out" "kind: $kind"
 done
-expect "single" "$out" "image: ghcr.io/beatlezhis/aifolio-renderer:0.1.14"
-refuse "single" "$out" "image: ghcr.io/beatlezhis/aifolio:0.1.14"      # the single pod needs Quarto
+expect "single" "$out" "image: ghcr.io/beatlezhis/aifolio-renderer:0.1.19"
+refuse "single" "$out" "image: ghcr.io/beatlezhis/aifolio:0.1.19"      # the single pod needs Quarto
 expect "single" "$out" 'args: ["serve", "--worker"]'
 expect "single" "$out" 'command: ["/usr/local/bin/aifolio"]'       # skips the renderer image's network-cutting ENTRYPOINT
 expect "single" "$out" 'AIFOLIO_BUILD_EXECUTOR: "local"'
@@ -172,7 +172,7 @@ refuse "nothing enabled" "$out" "AIFOLIO_AUTH_PASSWORD_"
 refuses "administrator without a password source" "no source for the password" --set auth.admin.enabled=true
 refuses "administrator with two password sources" "not both" --set auth.admin.enabled=true --set auth.admin.existingSecret=s --set auth.admin.password=devpass123
 refuses "administrator with a short password" "at least 8 characters" --set auth.admin.enabled=true --set auth.admin.password=short
-refuses "password login without a session secret" "dashboard login needs AUTH_SESSION_SECRET" --set 'auth.loginProviders={password}'
+refuses "password login without a session secret" "dashboard login needs AIFOLIO_AUTH_SESSION_SECRET" --set 'auth.loginProviders={password}'
 
 echo "== HTTPRoute: the reader host behind its own Gateway =="
 out=$(rendered -f examples/single.yaml --set ingress.enabled=false --set httpRoute.readerParentRefs[0].name=edge-public --set httpRoute.readerParentRefs[0].namespace=gateways-public --set httpRoute.readerParentRefs[0].sectionName=https)
@@ -192,7 +192,7 @@ expect "gateway namespaces" "$out" 'kubernetes.io/metadata.name: "a"'
 expect "gateway namespaces" "$out" 'kubernetes.io/metadata.name: "b"'
 
 echo "== LDAP, as FreeIPA: no certificate check, chosen explicitly =="
-out=$(rendered -f examples/single.yaml --set 'auth.loginProviders={password,ldap}' --set 'secrets.externalSecret.keys={AUTH_SESSION_SECRET,LDAP_BIND_PASSWORD}' \
+out=$(rendered -f examples/single.yaml --set 'auth.loginProviders={password,ldap}' --set 'secrets.externalSecret.keys={AIFOLIO_AUTH_SESSION_SECRET,AIFOLIO_LDAP_BIND_PASSWORD}' \
   --set auth.ldap.url=ldaps://ipa.example.org \
   --set 'auth.ldap.baseDn=cn=users\,cn=accounts\,dc=example\,dc=com' \
   --set 'auth.ldap.bindDn=uid=svc-aifolio\,cn=sysaccounts\,cn=etc\,dc=example\,dc=com' \
@@ -206,10 +206,10 @@ expect "ldap" "$out" 'AIFOLIO_LDAP_STARTTLS: "false"'
 expect "ldap" "$out" 'AIFOLIO_LDAP_INSECURE_SKIP_VERIFY: "true"'
 expect "ldap" "$out" 'AIFOLIO_LDAP_ROLE_GROUPS: "admin=admin"'
 # The certificate is verified unless the operator says otherwise, and StartTLS stays on by default.
-out=$(rendered -f examples/single.yaml --set 'auth.loginProviders={password,ldap}' --set 'secrets.externalSecret.keys={AUTH_SESSION_SECRET,LDAP_BIND_PASSWORD}' --set auth.ldap.url=ldap://ipa.example.org --set 'auth.ldap.baseDn=cn=users\,cn=accounts\,dc=example\,dc=com' --set 'auth.ldap.bindDn=uid=svc-aifolio\,cn=sysaccounts\,cn=etc\,dc=example\,dc=com')
+out=$(rendered -f examples/single.yaml --set 'auth.loginProviders={password,ldap}' --set 'secrets.externalSecret.keys={AIFOLIO_AUTH_SESSION_SECRET,AIFOLIO_LDAP_BIND_PASSWORD}' --set auth.ldap.url=ldap://ipa.example.org --set 'auth.ldap.baseDn=cn=users\,cn=accounts\,dc=example\,dc=com' --set 'auth.ldap.bindDn=uid=svc-aifolio\,cn=sysaccounts\,cn=etc\,dc=example\,dc=com')
 expect "ldap defaults" "$out" 'AIFOLIO_LDAP_STARTTLS: "true"'
 expect "ldap defaults" "$out" 'AIFOLIO_LDAP_INSECURE_SKIP_VERIFY: "false"'
-refuses "ldap bind without its password" "lacks LDAP_BIND_PASSWORD" -f examples/single.yaml --set 'auth.loginProviders={password,ldap}' --set auth.ldap.url=ldap://ipa.example.org --set 'auth.ldap.baseDn=cn=users\,cn=accounts\,dc=example\,dc=com' --set 'auth.ldap.bindDn=uid=svc\,cn=sysaccounts\,cn=etc\,dc=example\,dc=com'
+refuses "ldap bind without its password" "lacks AIFOLIO_LDAP_BIND_PASSWORD" -f examples/single.yaml --set 'auth.loginProviders={password,ldap}' --set auth.ldap.url=ldap://ipa.example.org --set 'auth.ldap.baseDn=cn=users\,cn=accounts\,dc=example\,dc=com' --set 'auth.ldap.bindDn=uid=svc\,cn=sysaccounts\,cn=etc\,dc=example\,dc=com'
 
 echo "== cluster full: PostgreSQL, ESO, Ingress, Gateway API =="
 out=$(rendered -f examples/cluster.yaml)
@@ -221,8 +221,8 @@ expect "cluster" "$out" 'args: ["serve"]'
 refuse "cluster" "$out" "command:"                                    # the runtime image's ENTRYPOINT serves as is
 refuse "cluster" "$out" '"--worker"'
 expect "cluster" "$out" 'AIFOLIO_BUILD_EXECUTOR: "k8sjob"'
-expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_TRANSFER_IMAGE: "ghcr.io/beatlezhis/aifolio:0.1.14"'
-expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_RENDERER_IMAGE: "ghcr.io/beatlezhis/aifolio-renderer:0.1.14"'
+expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_TRANSFER_IMAGE: "ghcr.io/beatlezhis/aifolio:0.1.19"'
+expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_RENDERER_IMAGE: "ghcr.io/beatlezhis/aifolio-renderer:0.1.19"'
 expect "cluster" "$out" "http://aifolio-api.aifolio.svc:8080"
 expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_SERVICE_ACCOUNT: "aifolio-build"'
 expect "cluster" "$out" "name: aifolio-pg-app"                       # the DSN comes from the cluster's own secret
@@ -267,8 +267,16 @@ out=$(rendered -f examples/single.yaml "${extract[@]}" --set-string 'secrets.ext
 expect "extract template" "$out" "template:"
 expect "extract template" "$out" "engineVersion: v2"
 expect "extract template" "$out" "AIFOLIO_AUTH_SESSION_SECRET: from-template"
+# A short name is refused: the entries are full environment variable names.
+refuses "short key name" "is not an environment variable name" -f examples/single.yaml --set 'auth.loginProviders={password}' --set 'secrets.externalSecret.keys={AUTH_SESSION_SECRET}'
+# AIFOLIO_NAME=PROPERTY takes a property the store calls differently.
+out=$(rendered -f examples/single.yaml --set 'auth.loginProviders={password}' --set 'secrets.externalSecret.keys={AIFOLIO_AUTH_SESSION_SECRET=AUTH_SESSION_SECRET}')
+expect "remapped property" "$out" "secretKey: AIFOLIO_AUTH_SESSION_SECRET"
+expect "remapped property" "$out" 'property: "AUTH_SESSION_SECRET"'
+expect "remapped property" "$out" "remoteRef:"
+
 # A listed key set stays the source of truth and is checked.
-refuses "list without a key" "lacks LDAP_BIND_PASSWORD" -f examples/single.yaml --set 'auth.loginProviders={password,ldap}' --set auth.ldap.url=ldap://ipa.example.org --set 'auth.ldap.baseDn=cn=users\,cn=accounts\,dc=example\,dc=com' --set auth.ldap.bindDn=uid=svc
+refuses "list without a key" "lacks AIFOLIO_LDAP_BIND_PASSWORD" -f examples/single.yaml --set 'auth.loginProviders={password,ldap}' --set auth.ldap.url=ldap://ipa.example.org --set 'auth.ldap.baseDn=cn=users\,cn=accounts\,dc=example\,dc=com' --set auth.ldap.bindDn=uid=svc
 
 echo "== extra environment: arbitrary env, valueFrom and envFrom sources =="
 out=$(rendered -f examples/single.yaml --set 'extraEnv[0].name=TZ' --set 'extraEnv[0].value=Europe/Moscow' --set 'extraEnv[1].name=HTTP_PROXY' --set 'extraEnv[1].valueFrom.secretKeyRef.name=proxy' --set 'extraEnv[1].valueFrom.secretKeyRef.key=url' --set 'extraEnvFrom[0].secretRef.name=proxy')
@@ -292,14 +300,14 @@ expect "database env" "$out" "name: AIFOLIO_META_POSTGRES_DSN"
 
 echo "== refusals =="
 refuses "unknown mode" "mode must be single or cluster" --set mode=medium
-refuses "cluster without a secret source" "the cluster mode needs TRANSFER_SECRET" -f examples/cluster-minimal.yaml --set secrets.existingSecret=
+refuses "cluster without a secret source" "the cluster mode needs AIFOLIO_TRANSFER_SECRET" -f examples/cluster-minimal.yaml --set secrets.existingSecret=
 refuses "two secret sources" "not both" -f examples/cluster-minimal.yaml --set secrets.externalSecret.enabled=true
-refuses "cluster missing keys" "lacks TRANSFER_SECRET, META_POSTGRES_DSN" -f examples/cluster-minimal.yaml --set secrets.existingSecret= --set secrets.externalSecret.enabled=true --set 'secrets.externalSecret.keys={AUTH_SESSION_SECRET}'
-refuses "login without a secret source" "dashboard login needs AUTH_SESSION_SECRET" --set auth.loginProviders='{oidc}'
-refuses "dev login without a session secret" "dev login creates sessions and needs AUTH_SESSION_SECRET" --set config.AIFOLIO_DEV_LOGIN_EMAIL=me@localhost
-refuses "single missing login key" "lacks OIDC_CLIENT_SECRET" -f examples/single.yaml --set secrets.externalSecret.keys='{AUTH_SESSION_SECRET}'
+refuses "cluster missing keys" "lacks AIFOLIO_TRANSFER_SECRET, AIFOLIO_META_POSTGRES_DSN" -f examples/cluster-minimal.yaml --set secrets.existingSecret= --set secrets.externalSecret.enabled=true --set 'secrets.externalSecret.keys={AIFOLIO_AUTH_SESSION_SECRET}'
+refuses "login without a secret source" "dashboard login needs AIFOLIO_AUTH_SESSION_SECRET" --set auth.loginProviders='{oidc}'
+refuses "dev login without a session secret" "dev login creates sessions and needs AIFOLIO_AUTH_SESSION_SECRET" --set config.AIFOLIO_DEV_LOGIN_EMAIL=me@localhost
+refuses "single missing login key" "lacks AIFOLIO_OIDC_CLIENT_SECRET" -f examples/single.yaml --set secrets.externalSecret.keys='{AIFOLIO_AUTH_SESSION_SECRET}'
 refuses "no parentRefs" "httpRoute.parentRefs" --set httpRoute.enabled=true
-refuses "external database without a DSN key" "lacks META_POSTGRES_DSN" -f examples/cluster.yaml --set cluster.postgres.enabled=false
+refuses "external database without a DSN key" "lacks AIFOLIO_META_POSTGRES_DSN" -f examples/cluster.yaml --set cluster.postgres.enabled=false
 
 pass=$(wc -l < "$passes" | tr -d ' ')
 fail=$(wc -l < "$fails" | tr -d ' ')

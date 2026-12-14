@@ -110,11 +110,11 @@ env:
 {{- end }}
 {{- end -}}
 
-{{/* A key entry is "KEY" or "KEY=LOCAL_NAME"; the Secret key gains the prefix. */}}
-{{- define "aifolio.secretKey" -}}
-{{- $p := splitList "=" .item -}}AIFOLIO_{{ default (first $p) (last $p) }}
-{{- end -}}
-{{- define "aifolio.secretProperty" -}}{{ first (splitList "=" .item) }}{{- end -}}
+{{/* A key entry is a full environment variable name: "AIFOLIO_AUTH_SESSION_SECRET"
+     takes the store property of the same name, "AIFOLIO_NAME=PROPERTY" takes
+     PROPERTY where the store calls it differently. */}}
+{{- define "aifolio.secretKey" -}}{{ first (splitList "=" .item) }}{{- end -}}
+{{- define "aifolio.secretProperty" -}}{{- $p := splitList "=" .item -}}{{ default (first $p) (last $p) }}{{- end -}}
 
 {{/* Settings the service reads from the environment rather than the ConfigMap:
        the administrator's password among them. */}}
@@ -161,13 +161,13 @@ affinity:
 {{- end -}}
 {{- $hasSecret := eq (include "aifolio.hasSecret" .) "true" -}}
 {{- if and $cluster (not $hasSecret) -}}
-{{- fail "secrets: the cluster mode needs TRANSFER_SECRET and the storage keys: set secrets.existingSecret or enable secrets.externalSecret" -}}
+{{- fail "secrets: the cluster mode needs AIFOLIO_TRANSFER_SECRET and the storage keys: set secrets.existingSecret or enable secrets.externalSecret" -}}
 {{- end -}}
 {{- if and .Values.auth.loginProviders (not $hasSecret) -}}
-{{- fail "secrets: dashboard login needs AUTH_SESSION_SECRET: set secrets.existingSecret or enable secrets.externalSecret" -}}
+{{- fail "secrets: dashboard login needs AIFOLIO_AUTH_SESSION_SECRET: set secrets.existingSecret or enable secrets.externalSecret" -}}
 {{- end -}}
 {{- if and (hasKey .Values.config "AIFOLIO_DEV_LOGIN_EMAIL") (not $hasSecret) -}}
-{{- fail "secrets: the dev login creates sessions and needs AUTH_SESSION_SECRET: set secrets.existingSecret or enable secrets.externalSecret" -}}
+{{- fail "secrets: the dev login creates sessions and needs AIFOLIO_AUTH_SESSION_SECRET: set secrets.existingSecret or enable secrets.externalSecret" -}}
 {{- end -}}
 {{- if not $hasSecret -}}
 {{- if and (not $cluster) (not .Values.auth.loginProviders) -}}
@@ -175,17 +175,23 @@ affinity:
 {{- end -}}
 {{- end -}}
 {{- $need := list -}}
-{{- if $cluster -}}{{ $need = append $need "TRANSFER_SECRET" -}}{{- end -}}
-{{- if .Values.auth.loginProviders -}}{{ $need = append $need "AUTH_SESSION_SECRET" -}}{{- end -}}
-{{- if and $cluster (not .Values.cluster.postgres.enabled) -}}{{ $need = append $need "META_POSTGRES_DSN" -}}{{- end -}}
+{{- if $cluster -}}{{ $need = append $need "AIFOLIO_TRANSFER_SECRET" -}}{{- end -}}
+{{- if .Values.auth.loginProviders -}}{{ $need = append $need "AIFOLIO_AUTH_SESSION_SECRET" -}}{{- end -}}
+{{- if and $cluster (not .Values.cluster.postgres.enabled) -}}{{ $need = append $need "AIFOLIO_META_POSTGRES_DSN" -}}{{- end -}}
 {{- if and $cluster (eq .Values.cluster.storage.blobs "s3") -}}
-{{- $need = append $need "BLOB_S3_ACCESS_KEY" -}}
-{{- $need = append $need "BLOB_S3_SECRET_KEY" -}}
+{{- $need = append $need "AIFOLIO_BLOB_S3_ACCESS_KEY" -}}
+{{- $need = append $need "AIFOLIO_BLOB_S3_SECRET_KEY" -}}
 {{- end -}}
-{{- if has "oidc" .Values.auth.loginProviders -}}{{ $need = append $need "OIDC_CLIENT_SECRET" -}}{{- end -}}
-{{- if and (has "ldap" .Values.auth.loginProviders) .Values.auth.ldap.bindDn -}}{{ $need = append $need "LDAP_BIND_PASSWORD" -}}{{- end -}}
+{{- if has "oidc" .Values.auth.loginProviders -}}{{ $need = append $need "AIFOLIO_OIDC_CLIENT_SECRET" -}}{{- end -}}
+{{- if and (has "ldap" .Values.auth.loginProviders) .Values.auth.ldap.bindDn -}}{{ $need = append $need "AIFOLIO_LDAP_BIND_PASSWORD" -}}{{- end -}}
 {{- $have := list -}}
-{{- range $es.keys -}}{{ $have = append $have (include "aifolio.secretProperty" (dict "item" .)) -}}{{- end -}}
+{{- range $es.keys -}}
+{{- $env := first (splitList "=" .) -}}
+{{- if not (hasPrefix "AIFOLIO_" $env) -}}
+{{- fail (printf "secrets.externalSecret.keys: %q is not an environment variable name: write the full name, e.g. AIFOLIO_AUTH_SESSION_SECRET (or AIFOLIO_NAME=PROPERTY when the store names the property differently)" .) -}}
+{{- end -}}
+{{- $have = append $have $env -}}
+{{- end -}}
 {{- $missing := list -}}
 {{- range $need -}}{{ if not (has . $have) -}}{{ $missing = append $missing . -}}{{- end -}}{{- end -}}
 {{- if and $es.enabled $es.keys $missing -}}
