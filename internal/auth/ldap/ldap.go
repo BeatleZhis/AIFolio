@@ -1,6 +1,6 @@
 // Package ldap implements the dashboard login against an LDAP or Active
-// Directory server: a self-contained HTML form, a service-account search for
-// the user's entry and a simple bind with the user's password.
+// Directory server: a form on the site login page, a service-account search
+// for the user's entry and a simple bind with the user's password.
 package ldap
 
 import (
@@ -8,7 +8,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"html/template"
 	"log/slog"
 	"net"
 	"net/http"
@@ -124,64 +123,23 @@ func (p *Provider) Name() string         { return "ldap" }
 func (p *Provider) CallbackPath() string { return callbackPath }
 func (p *Provider) FormLogin() bool      { return true }
 
-// ---- login page ----
-
-type loginPage struct {
-	Action string
-	Next   string
-	CSRF   string
+// LoginForm draws the directory's form on the site login page: the username is
+// what the directory user filter matches, not an email address.
+func (p *Provider) LoginForm() auth.LoginForm {
+	return auth.LoginForm{
+		Fields: []auth.LoginField{
+			{Name: "username", Label: "Имя пользователя", Type: "text", Autocomplete: "username", Autofocus: true},
+			{Name: "password", Label: "Пароль", Type: "password", Autocomplete: "current-password"},
+		},
+		Button: "Войти",
+	}
 }
 
-// The page is one file: inline CSS is allowed by the CSP, nothing is fetched.
-var loginTemplate = template.Must(template.New("login").Parse(`<!doctype html>
-<html lang="ru">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
-<title>Вход — AIFolio</title>
-<style>
-body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f4f5f7;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:#1f2933}
-main{width:100%;max-width:22rem;padding:2rem;background:#fff;border-radius:8px;box-shadow:0 1px 3px rgba(0,0,0,.12)}
-h1{margin:0 0 1.25rem;font-size:1.375rem}
-label{display:block;margin-bottom:.25rem;font-size:.875rem;font-weight:600}
-input{display:block;width:100%;box-sizing:border-box;margin-bottom:1rem;padding:.5rem .625rem;border:1px solid #c5ccd3;border-radius:4px;font-size:1rem}
-input:focus{outline:2px solid #2563eb;outline-offset:1px}
-button{width:100%;padding:.625rem;border:0;border-radius:4px;background:#1d4ed8;color:#fff;font-size:1rem;font-weight:600;cursor:pointer}
-button:hover{background:#1e40af}
-</style>
-</head>
-<body>
-<main>
-<h1>Вход</h1>
-<form method="post" action="{{.Action}}">
-<label for="username">Имя пользователя</label>
-<input id="username" name="username" type="text" autocomplete="username" required autofocus>
-<label for="password">Пароль</label>
-<input id="password" name="password" type="password" autocomplete="current-password" required>
-<input type="hidden" name="next" value="{{.Next}}">
-<input type="hidden" name="_csrf" value="{{.CSRF}}">
-<button type="submit">Войти</button>
-</form>
-</main>
-</body>
-</html>`))
-
-// Begin renders the login form. Submitted credentials are ignored here:
-// completing a login is Finish's job, so the form can be re-shown on failure.
-// The web layer supplies the CSRF token in X-CSRF-Token and checks it on POST.
+// Begin has no page of its own: the login page draws the form from LoginForm,
+// so an old link to the provider's address only leads back to that page.
 func (p *Provider) Begin(w http.ResponseWriter, r *http.Request, next string) error {
-	csrf := r.FormValue("_csrf")
-	if csrf == "" {
-		csrf = r.Header.Get("X-CSRF-Token")
-	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.WriteHeader(http.StatusOK)
-	return loginTemplate.Execute(w, loginPage{Action: callbackPath, Next: safeNext(next), CSRF: csrf})
+	http.Redirect(w, r, "/login?form=ldap&next="+url.QueryEscape(safeNext(next)), http.StatusSeeOther)
+	return nil
 }
 
 // Finish completes a form login. Failures yield ErrLoginFailed and nothing

@@ -42,15 +42,15 @@ const layout = `{{define "base"}}<!doctype html>
 const loginTmpl = `{{define "content"}}<h1>Вход</h1>
 {{if .Flash}}<div class="card notice" role="alert">{{.Flash}}</div>{{end}}
 {{if .User}}<div class="card"><p>Вы вошли как {{.User.Email}}.</p><p><a class="btn" href="/dashboard">К артефактам</a></p></div>{{else}}
-{{if .PasswordForm}}<div class="card login"><form method="post" action="{{.PasswordForm}}">
-<label for="email">Email</label><input id="email" name="email" type="email" autocomplete="username" required autofocus>
-<label for="password">Пароль</label><input id="password" name="password" type="password" autocomplete="current-password" required>
-<input type="hidden" name="next" value="{{.Next}}"><input type="hidden" name="_csrf" value="{{.CSRF}}">
-<p><button>Войти</button></p></form></div>{{end}}
-{{if or .Providers .DevLogin}}<div class="card login">{{if .PasswordForm}}<p class="muted">Или через аккаунт организации:</p>{{else}}<p>Вход в дашборд — через аккаунт организации.</p>{{end}}
-{{range .Providers}}<p><a class="btn{{if $.PasswordForm}} secondary{{end}}" href="/login/{{.}}">Войти через {{label .}}</a></p>{{end}}
+{{if .Form}}<div class="card login"><form method="post" action="{{.Form.Action}}">
+{{range .Form.Fields}}<label for="{{.Name}}">{{.Label}}</label><input id="{{.Name}}" name="{{.Name}}" type="{{.Type}}" autocomplete="{{.Autocomplete}}" required{{if .Autofocus}} autofocus{{end}}>
+{{end}}<input type="hidden" name="next" value="{{.Next}}"><input type="hidden" name="_csrf" value="{{.CSRF}}">
+<p><button>{{.Form.Button}}</button></p></form>
+{{if .OtherForms}}<p class="muted switch">{{range $i, $o := .OtherForms}}{{if $i}} · {{end}}<a href="{{$o.URL}}">{{$o.Label}}</a>{{end}}</p>{{end}}</div>{{end}}
+{{if or .Providers .DevLogin}}<div class="card login">{{if .Form}}<p class="muted">Или через аккаунт организации:</p>{{else}}<p>Вход в дашборд — через аккаунт организации.</p>{{end}}
+{{range .Providers}}<p><a class="btn{{if $.Form}} secondary{{end}}" href="/login/{{.}}">Войти через {{label .}}</a></p>{{end}}
 {{if .DevLogin}}<p><a class="btn secondary" href="/login/dev">Локальный вход без пароля (только для разработки)</a></p>{{end}}</div>{{end}}
-{{if and (not .PasswordForm) (not .Providers) (not .DevLogin)}}<div class="card login"><p>Вход в дашборд выключен: способ входа не настроен.</p><p class="muted">Агентам дашборд не нужен: они публикуют документы через MCP с личным токеном. Токен создаёт администратор одной командой <code>aifolio token create --email &lt;email&gt; --label &lt;имя&gt;</code> — аккаунт заведётся сам, и ему опубликуется документ «Знакомство с AIFolio». Вход в дашборд включается одним из способов: встроенный пароль (<code>AUTH_LOGIN_PROVIDERS=password</code>, пароль задаёт <code>aifolio user set-password</code>), OIDC или LDAP.</p></div>{{end}}{{end}}{{end}}`
+{{if and (not .Form) (not .Providers) (not .DevLogin)}}<div class="card login"><p>Вход в дашборд выключен: способ входа не настроен.</p><p class="muted">Агентам дашборд не нужен: они публикуют документы через MCP с личным токеном. Токен создаёт администратор одной командой <code>aifolio token create --email &lt;email&gt; --label &lt;имя&gt;</code> — аккаунт заведётся сам, и ему опубликуется документ «Знакомство с AIFolio». Вход в дашборд включается одним из способов: встроенный пароль (<code>AUTH_LOGIN_PROVIDERS=password</code>, пароль задаёт <code>aifolio user set-password</code>), OIDC или LDAP.</p></div>{{end}}{{end}}{{end}}`
 
 const listTmpl = `{{define "content"}}<h1>Мои артефакты</h1>
 {{if .Flash}}<div class="card notice">{{.Flash}}</div>{{end}}

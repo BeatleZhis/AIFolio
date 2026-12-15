@@ -137,11 +137,20 @@ func (p *Provider) lockFor() time.Duration {
 // Begin leads back to the login page, which draws the form in the site's
 // style; the return path survives the hop.
 func (p *Provider) Begin(w http.ResponseWriter, r *http.Request, next string) error {
-	http.Redirect(w, r, "/login?next="+url.QueryEscape(safeNext(next)), http.StatusSeeOther)
+	http.Redirect(w, r, "/login?form=password&next="+url.QueryEscape(safeNext(next)), http.StatusSeeOther)
 	return nil
 }
 
-func (p *Provider) PasswordForm() bool { return true }
+// LoginForm draws the built-in form on the site login page.
+func (p *Provider) LoginForm() auth.LoginForm {
+	return auth.LoginForm{
+		Fields: []auth.LoginField{
+			{Name: "email", Label: "Email", Type: "email", Autocomplete: "username", Autofocus: true},
+			{Name: "password", Label: "Пароль", Type: "password", Autocomplete: "current-password"},
+		},
+		Button: "Войти",
+	}
+}
 
 // Finish completes the login. Whatever goes wrong, the caller gets
 // ErrLoginFailed; the reason goes to the log, never the password.
