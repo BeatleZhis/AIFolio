@@ -93,8 +93,8 @@ counts "single" "$out" Deployment:1 PersistentVolumeClaim:1 Service:1 ConfigMap:
 for kind in ExternalSecret Cluster Role RoleBinding ServiceAccount Ingress HTTPRoute Gateway PodDisruptionBudget ServiceMonitor; do
   refuse "single" "$out" "kind: $kind"
 done
-expect "single" "$out" "image: ghcr.io/beatlezhis/aifolio-renderer:0.1.19"
-refuse "single" "$out" "image: ghcr.io/beatlezhis/aifolio:0.1.19"      # the single pod needs Quarto
+expect "single" "$out" "image: ghcr.io/beatlezhis/aifolio-renderer:0.1.20"
+refuse "single" "$out" "image: ghcr.io/beatlezhis/aifolio:0.1.20"      # the single pod needs Quarto
 expect "single" "$out" 'args: ["serve", "--worker"]'
 expect "single" "$out" 'command: ["/usr/local/bin/aifolio"]'       # skips the renderer image's network-cutting ENTRYPOINT
 expect "single" "$out" 'AIFOLIO_BUILD_EXECUTOR: "local"'
@@ -221,8 +221,8 @@ expect "cluster" "$out" 'args: ["serve"]'
 refuse "cluster" "$out" "command:"                                    # the runtime image's ENTRYPOINT serves as is
 refuse "cluster" "$out" '"--worker"'
 expect "cluster" "$out" 'AIFOLIO_BUILD_EXECUTOR: "k8sjob"'
-expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_TRANSFER_IMAGE: "ghcr.io/beatlezhis/aifolio:0.1.19"'
-expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_RENDERER_IMAGE: "ghcr.io/beatlezhis/aifolio-renderer:0.1.19"'
+expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_TRANSFER_IMAGE: "ghcr.io/beatlezhis/aifolio:0.1.20"'
+expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_RENDERER_IMAGE: "ghcr.io/beatlezhis/aifolio-renderer:0.1.20"'
 expect "cluster" "$out" "http://aifolio-api.aifolio.svc:8080"
 expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_SERVICE_ACCOUNT: "aifolio-build"'
 expect "cluster" "$out" "name: aifolio-pg-app"                       # the DSN comes from the cluster's own secret
@@ -277,6 +277,14 @@ expect "remapped property" "$out" "remoteRef:"
 
 # A listed key set stays the source of truth and is checked.
 refuses "list without a key" "lacks AIFOLIO_LDAP_BIND_PASSWORD" -f examples/single.yaml --set 'auth.loginProviders={password,ldap}' --set auth.ldap.url=ldap://ipa.example.org --set 'auth.ldap.baseDn=cn=users\,cn=accounts\,dc=example\,dc=com' --set auth.ldap.bindDn=uid=svc
+
+echo "== envFrom order: Secret first, ConfigMap last, so values win =="
+out=$(rendered -f examples/single.yaml)
+order=$(ruby -ryaml -e 'docs=YAML.load_stream(STDIN.read); d=docs.find{|x| x && x["kind"]=="Deployment"}; e=d["spec"]["template"]["spec"]["containers"][0]["envFrom"]; puts e.map{|x| x.keys.first}.join(",")' <<<"$out")
+if [ "$order" = "secretRef,configMapRef" ]; then echo x >> "$passes"; else echo x >> "$fails"; echo "FAIL: envFrom order — $order, want secretRef,configMapRef (ConfigMap must come last)" >&2; fi
+out=$(rendered -f examples/cluster.yaml)
+order=$(ruby -ryaml -e 'docs=YAML.load_stream(STDIN.read); d=docs.find{|x| x && x["kind"]=="Deployment" && x["metadata"]["name"].end_with?("-worker")}; e=d["spec"]["template"]["spec"]["containers"][0]["envFrom"]; puts e.map{|x| x.keys.first}.join(",")' <<<"$out")
+if [ "$order" = "secretRef,configMapRef" ]; then echo x >> "$passes"; else echo x >> "$fails"; echo "FAIL: envFrom order (worker) — $order" >&2; fi
 
 echo "== extra environment: arbitrary env, valueFrom and envFrom sources =="
 out=$(rendered -f examples/single.yaml --set 'extraEnv[0].name=TZ' --set 'extraEnv[0].value=Europe/Moscow' --set 'extraEnv[1].name=HTTP_PROXY' --set 'extraEnv[1].valueFrom.secretKeyRef.name=proxy' --set 'extraEnv[1].valueFrom.secretKeyRef.key=url' --set 'extraEnvFrom[0].secretRef.name=proxy')
