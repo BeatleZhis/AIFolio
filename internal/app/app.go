@@ -122,6 +122,13 @@ func Open(ctx context.Context, o Options) (*App, error) {
 			a.Providers = append(a.Providers, provider)
 		}
 	}
+	names := make([]string, 0, len(a.Providers))
+	for _, p := range a.Providers {
+		names = append(names, p.Name())
+	}
+	// A Settings/Secret mix-up once left a pod with the password form while the
+	// values named ldap; the log names what this process actually built.
+	slog.Info("login providers", "providers", names, "ldap", cfg.Auth.LDAP.URL != "", "oidc", cfg.Auth.OIDC.Issuer != "")
 	return a, nil
 }
 

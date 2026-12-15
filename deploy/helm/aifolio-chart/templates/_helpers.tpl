@@ -54,15 +54,20 @@ app.kubernetes.io/part-of: aifolio
 {{- if or .Values.secrets.externalSecret.enabled .Values.secrets.existingSecret -}}true{{- end -}}
 {{- end -}}
 
-{{/* Every pod reads the same ConfigMap and, when one is configured, Secret. */}}
+{{/* Every pod reads the same ConfigMap and, when one is configured, Secret.
+     Sources are applied in order and the last one wins, so the Secret goes
+     first: it supplies what only a Secret holds (session, transfer, LDAP bind),
+     while the chart's own values, written to the ConfigMap, win for the
+     settings it manages. A stray non-secret AIFOLIO_* in the Secret no longer
+     overrides the values. */}}
 {{- define "aifolio.envFrom" -}}
 envFrom:
-  - configMapRef:
-      name: {{ include "aifolio.fullname" . }}-config
   {{- if eq (include "aifolio.hasSecret" .) "true" }}
   - secretRef:
       name: {{ .Values.secrets.existingSecret | default (include "aifolio.envSecretName" .) }}
   {{- end }}
+  - configMapRef:
+      name: {{ include "aifolio.fullname" . }}-config
   {{- with .Values.extraEnvFrom }}
   {{- toYaml . | nindent 2 }}
   {{- end }}
