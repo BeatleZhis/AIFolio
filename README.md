@@ -150,7 +150,7 @@ docker build --target renderer -t aifolio-renderer:dev --build-arg VERSION="$(gi
 
 ```bash
 helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
-  --version 0.1.20 --namespace aifolio --create-namespace -f values.yaml
+  --version 0.1.21 --namespace aifolio --create-namespace -f values.yaml
 ```
 
 Топологию выбирает один переключатель `mode`, как `VMSingle` и `VMCluster` у Victoria Metrics. Остальное — производное от него: чарт отказывается рендерить настройки, которые режиму противоречат.
@@ -187,9 +187,11 @@ helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
 - `password` — встроенный вход по email и паролю, без внешнего провайдера. Пароль задаёт администратор: `read -rs AIFOLIO_PASSWORD` , затем `kubectl -n aifolio exec -i deploy/aifolio -- /usr/local/bin/aifolio user set-password --email <email> --password-stdin <<< "$AIFOLIO_PASSWORD"`. Пароль хранится как PBKDF2-HMAC-SHA256 (600 000 раундов), пять неудач подряд блокируют аккаунт на 15 минут.
 - `oidc`, `ldap` — через ваш провайдер удостоверений.
 
+Страница входа показывает **одну форму за раз**: если включено несколько form-провайдеров (`password`, `ldap`), под формой стоит ссылка переключения («Войти через LDAP» / «Войти с паролем»); `/login/ldap` сразу открывает форму LDAP. У LDAP-формы поля «Имя пользователя» (то, что ищет `userFilter`, обычно `uid`) и «Пароль» — email не нужен. `oidc` — отдельная кнопка.
+
 Администратор создаётся сам при старте сервиса — как начальный админ Argo CD: `auth.admin.enabled`, `auth.admin.email` и пароль либо в Secret, который вы создали (`auth.admin.existingSecret`, ключ `password`) — это продакшен, либо прямо в `auth.admin.password` — только для разработки. Пароль всегда равен указанному; после смены Secret перезапустите под. Узнать его: `kubectl -n aifolio get secret aifolio-admin -o jsonpath='{.data.password}' | base64 -d`.
 
-**Вход по LDAP, в том числе FreeIPA.** Каталог ищет пользователя по `userFilter`, группы — по `groupFilter`, и отдаёт роли по `roleGroups` (ключ — имя группы или её полный DN). Сессия привязана к DN пользователя, поэтому смена схемы подключения (`ldap://` + StartTLS на `ldaps://`) вход не ломает.
+**Вход по LDAP, в том числе FreeIPA.** Каталог ищет пользователя по `userFilter` (именно это значение вводят в поле «Имя пользователя»), группы — по `groupFilter`, и отдаёт роли по `roleGroups` (ключ — имя группы или её полный DN). Сессия привязана к DN пользователя, поэтому смена схемы подключения (`ldap://` + StartTLS на `ldaps://`) вход не ломает.
 
 Для FreeIPA: ваш домен даёт base DN (`dc=example,dc=com`), пользователи лежат в `cn=users,cn=accounts,<base>`, группы — в `cn=groups,cn=accounts,<base>`, участники — в `member`; для поиска нужен сервисный аккаунт с правом читать пользователей и группы (в FreeIPA для этого заводят системную запись в `cn=sysaccounts,cn=etc,<base>`), а его пароль кладут в Secret приложения ключом `AIFOLIO_LDAP_BIND_PASSWORD`.
 

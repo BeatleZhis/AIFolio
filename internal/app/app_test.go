@@ -665,6 +665,71 @@ func hiddenValue(body, name string) string {
 	return m[1]
 }
 
+// One form at a time: profile providers share the slot, and a link switches.
+// LDAP asks for the directory username, never for an email.
+func TestLoginPageForms(t *testing.T) {
+	ldapCfg := config.LDAPConfig{URL: "ldap://127.0.0.1:1", BaseDN: "dc=example,dc=org", BindDN: "uid=svc,dc=example,dc=org", BindPassword: "secret", UserFilter: "(uid=%s)", GroupFilter: "(member=%s)"}
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.Auth.LoginProviders = []string{"password", "ldap"}
+		c.Auth.LDAP = ldapCfg
+	})
+	status, _, body := h.do("GET", "/login", "", nil, nil)
+	if status != http.StatusOK {
+		t.Fatalf("login page: %d", status)
+	}
+	for _, want := range []string{`action="/login/password"`, `name="email"`, `href="/login?form=ldap"`, "Войти через LDAP"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("default login page lacks %q", want)
+		}
+	}
+	if strings.Contains(body, `action="/login/ldap"`) || strings.Contains(body, `name="username"`) {
+		t.Error("the default login page must draw only the password form")
+	}
+	status, _, body = h.do("GET", "/login?form=ldap", "", nil, nil)
+	if status != http.StatusOK {
+		t.Fatalf("ldap login page: %d", status)
+	}
+	for _, want := range []string{`action="/login/ldap"`, `name="username"`, "Имя пользователя", "type=\"text\"", `href="/login?form=password"`, "Войти с паролем"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("ldap login page lacks %q", want)
+		}
+	}
+	for _, banned := range []string{`name="email"`, `action="/login/password"`, "type=\"email\""} {
+		if strings.Contains(body, banned) {
+			t.Errorf("ldap login page contains %q", banned)
+		}
+	}
+	b := h.browser()
+	// The provider's own address selects its form on the login page.
+	if status, head, _ := h.send(b, "GET", "/login/ldap?next=/d/x/", nil); status != http.StatusSeeOther || head.Get("Location") != "/login?form=ldap&next=%2Fd%2Fx%2F" {
+		t.Fatalf("GET /login/ldap: %d %s", status, head.Get("Location"))
+	}
+	// A refused LDAP login returns to the LDAP form, not to a dead-end page.
+	_, _, form := h.send(b, "GET", "/login?form=ldap", nil)
+	csrf := hiddenValue(form, "_csrf")
+	if csrf == "" {
+		t.Fatal("ldap form has no csrf token")
+	}
+	status, _, body = h.send(b, "POST", "/login/ldap", url.Values{"username": {"nobody"}, "password": {"wrong"}, "_csrf": {csrf}})
+	if status != http.StatusUnauthorized || !strings.Contains(body, `action="/login/ldap"`) || !strings.Contains(body, `name="username"`) || strings.Contains(body, `name="email"`) {
+		t.Fatalf("refused LDAP login: %d", status)
+	}
+	// With only LDAP enabled the page is the directory form, with no switch.
+	hl := newHarnessWith(t, func(c *config.Config) {
+		c.Auth.LoginProviders = []string{"ldap"}
+		c.Auth.LDAP = ldapCfg
+	})
+	_, _, body = hl.do("GET", "/login", "", nil, nil)
+	for _, want := range []string{`action="/login/ldap"`, `name="username"`, "Имя пользователя"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("ldap-only login page lacks %q", want)
+		}
+	}
+	if strings.Contains(body, `name="email"`) || strings.Contains(body, "Войти через LDAP") {
+		t.Error("ldap-only login page must draw just the directory form")
+	}
+}
+
 func TestPasswordLogin(t *testing.T) {
 	const secret = "correct horse battery staple"
 	h := newHarnessWith(t, func(c *config.Config) {
@@ -689,7 +754,7 @@ func TestPasswordLogin(t *testing.T) {
 	}
 	b := h.browser()
 	// The provider's own address only leads back to the page.
-	if status, head, _ := h.send(b, "GET", "/login/password?next=/d/x/", nil); status != http.StatusSeeOther || head.Get("Location") != "/login?next=%2Fd%2Fx%2F" {
+	if status, head, _ := h.send(b, "GET", "/login/password?next=/d/x/", nil); status != http.StatusSeeOther || head.Get("Location") != "/login?form=password&next=%2Fd%2Fx%2F" {
 		h.t.Fatalf("GET /login/password: %d %s", status, head.Get("Location"))
 	}
 	status, _, form := h.send(b, "GET", "/login", nil)

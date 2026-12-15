@@ -37,69 +37,54 @@ func testConfig() Config {
 	return Config{URL: "ldap://ldap.example.org", BaseDN: "dc=example,dc=org", UserFilter: "(uid=%s)"}
 }
 
-func TestBeginRendersForm(t *testing.T) {
+func TestBeginLeadsToLoginPage(t *testing.T) {
 	p := mustProvider(t, testConfig())
-	for _, tc := range []struct {
-		name                    string
-		next, formCSRF, hdrCSRF string
-		wantNext, wantCSRF      string
-	}{
-		{name: "defaults", wantNext: "/dashboard"},
-		{name: "form csrf is escaped", next: "/a?b=1&c=<d>", formCSRF: "tok\"en'&<>", wantNext: "/a?b=1&amp;c=&lt;d&gt;", wantCSRF: "tok&#34;en&#39;&amp;&lt;&gt;"},
-		{name: "header csrf", next: "/a", hdrCSRF: "x<y", wantNext: "/a", wantCSRF: "x&lt;y"},
-		{name: "open redirect", next: "https://evil.example/", wantNext: "/dashboard"},
-		{name: "protocol relative", next: "//evil.example/", wantNext: "/dashboard"},
-		{name: "backslash", next: "/\\evil.example/", wantNext: "/dashboard"},
-		{name: "control char", next: "/\t/evil.example/", wantNext: "/dashboard"},
-		{name: "not a path", next: "javascript:alert(1)", wantNext: "/dashboard"},
+	for _, tc := range []struct{ name, next, want string }{
+		{"defaults", "", "/login?form=ldap&next=%2Fdashboard"},
+		{"next", "/a?b=1&c=<d>", "/login?form=ldap&next=%2Fa%3Fb%3D1%26c%3D%3Cd%3E"},
+		{"open redirect", "https://evil.example/", "/login?form=ldap&next=%2Fdashboard"},
+		{"protocol relative", "//evil.example/", "/login?form=ldap&next=%2Fdashboard"},
+		{"backslash", "/\\evil.example/", "/login?form=ldap&next=%2Fdashboard"},
+		{"control char", "/\t/evil.example/", "/login?form=ldap&next=%2Fdashboard"},
+		{"not a path", "javascript:alert(1)", "/login?form=ldap&next=%2Fdashboard"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var req *http.Request
-			if tc.formCSRF != "" {
-				form := url.Values{"_csrf": {tc.formCSRF}, "username": {"u"}, "password": {"p"}}
-				req = httptest.NewRequest(http.MethodPost, "/login/ldap", strings.NewReader(form.Encode()))
-				req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			} else {
-				req = httptest.NewRequest(http.MethodGet, "/login/ldap", nil)
-			}
-			req.Header.Set("X-CSRF-Token", tc.hdrCSRF)
+			req := httptest.NewRequest(http.MethodGet, "/login/ldap", nil)
 			rec := httptest.NewRecorder()
 			if err := p.Begin(rec, req, tc.next); err != nil {
 				t.Fatal(err)
 			}
-			res := rec.Result()
-			body := rec.Body.String()
-			if res.StatusCode != http.StatusOK {
-				t.Errorf("status = %d", res.StatusCode)
+			if rec.Code != http.StatusSeeOther {
+				t.Errorf("status = %d, want 303", rec.Code)
 			}
-			for header, want := range map[string]string{
-				"Content-Type":            "text/html; charset=utf-8",
-				"Cache-Control":           "no-store",
-				"X-Content-Type-Options":  "nosniff",
-				"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
-			} {
-				if got := res.Header.Get(header); got != want {
-					t.Errorf("%s = %q, want %q", header, got, want)
-				}
-			}
-			for _, want := range []string{
-				"<form method=\"post\" action=\"/login/ldap\">",
-				"<input id=\"username\" name=\"username\"",
-				"<input id=\"password\" name=\"password\" type=\"password\"",
-				"<input type=\"hidden\" name=\"next\" value=\"" + tc.wantNext + "\">",
-				"<input type=\"hidden\" name=\"_csrf\" value=\"" + tc.wantCSRF + "\">",
-				"<h1>Вход</h1>", "Имя пользователя", "Пароль", "<title>Вход",
-			} {
-				if !strings.Contains(body, want) {
-					t.Errorf("page lacks %q", want)
-				}
-			}
-			for _, banned := range []string{"http://", "https://", "//cdn", "<script", "<y", "tok\"en"} {
-				if strings.Contains(body, banned) {
-					t.Errorf("page contains %q", banned)
-				}
+			if got := rec.Header().Get("Location"); got != tc.want {
+				t.Errorf("Location = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// The login page draws the directory's own fields: a username, not an email.
+func TestLoginForm(t *testing.T) {
+	p := mustProvider(t, testConfig())
+	f := p.LoginForm()
+	if !p.FormLogin() {
+		t.Fatal("ldap login must be a form login")
+	}
+	if len(f.Fields) != 2 || f.Button == "" {
+		t.Fatalf("login form = %+v", f)
+	}
+	user, pw := f.Fields[0], f.Fields[1]
+	if user.Name != "username" || user.Type != "text" || user.Label != "Имя пользователя" || !user.Autofocus {
+		t.Errorf("username field = %+v", user)
+	}
+	if pw.Name != "password" || pw.Type != "password" {
+		t.Errorf("password field = %+v", pw)
+	}
+	for _, fd := range f.Fields {
+		if fd.Name == "email" || fd.Type == "email" {
+			t.Errorf("the LDAP form must not ask for an email: %+v", fd)
+		}
 	}
 }
 

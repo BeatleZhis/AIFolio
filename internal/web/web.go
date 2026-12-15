@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -90,8 +91,8 @@ func (w *Web) Register(mux *http.ServeMux) {
 			// to submit them in the user's browser.
 			if fl, ok := p.(auth.FormLogin); ok && fl.FormLogin() {
 				if err := w.d.Sessions.CheckCSRF(r); err != nil {
-					if form, ok := p.(auth.PasswordForm); ok && form.PasswordForm() {
-						w.loginPage(res, r, http.StatusForbidden, "Форма устарела. Откройте страницу входа заново.")
+					if _, ok := p.(auth.LoginFormProvider); ok {
+						w.loginPage(res, r, http.StatusForbidden, "Форма устарела. Откройте страницу входа заново.", p.Name())
 						return
 					}
 					w.fail(res, r, err)
@@ -116,6 +117,34 @@ func (w *Web) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /dashboard/artifacts/{id}/rollback", w.post(w.rollback))
 }
 
+// loginForm is one form on the login page: the provider's fields and where
+// they are posted.
+type loginForm struct {
+	auth.LoginForm
+	Name   string
+	Action string
+}
+
+// loginSwitch is the link to another login form on the same page.
+type loginSwitch struct {
+	Label string
+	URL   string
+}
+
+// switchLabel names the link that leads to another login form.
+func switchLabel(provider string) string {
+	switch provider {
+	case "ldap":
+		return "Войти через LDAP"
+	case "password":
+		return "Войти с паролем"
+	case "oidc":
+		return "Войти через SSO (OIDC)"
+	default:
+		return "Войти через " + provider
+	}
+}
+
 type pageData struct {
 	DevLogin  bool
 	Title     string
@@ -123,20 +152,21 @@ type pageData struct {
 	CSRF      string
 	BaseURL   string
 	Providers []string
-	// PasswordForm names the provider whose email-and-password form the page
-	// draws itself, in the site's style.
-	PasswordForm string
-	Next         string
-	Flash        string
-	Artifact     artifacts.ArtifactInfo
-	Artifacts    []artifacts.ArtifactInfo
-	Revisions    []artifacts.BuildInfo
-	Connections  []connectionView
-	Token        string
-	Label        string
-	ExpiresAt    string
-	Deleted      bool
-	Message      string
+	// Form is the login form the page draws now (password or ldap); the other
+	// form providers are links that switch to theirs.
+	Form        *loginForm
+	OtherForms  []loginSwitch
+	Next        string
+	Flash       string
+	Artifact    artifacts.ArtifactInfo
+	Artifacts   []artifacts.ArtifactInfo
+	Revisions   []artifacts.BuildInfo
+	Connections []connectionView
+	Token       string
+	Label       string
+	ExpiresAt   string
+	Deleted     bool
+	Message     string
 }
 
 type connectionView struct {
@@ -276,24 +306,57 @@ func (w *Web) home(res http.ResponseWriter, r *http.Request) {
 }
 
 func (w *Web) login(res http.ResponseWriter, r *http.Request) {
-	w.loginPage(res, r, http.StatusOK, "")
+	w.loginPage(res, r, http.StatusOK, "", "")
 }
 
-// loginPage draws the login page. The email-and-password form, when such a
-// provider is configured, lives here in the site's style; a refused login
-// comes back to the same page with a notice, so the form is never lost.
-func (w *Web) loginPage(res http.ResponseWriter, r *http.Request, status int, notice string) {
+// loginPage draws the login page. Form-login providers (password, ldap) share
+// one form slot in the site's style: the chosen one is drawn, the others are
+// links that switch to their form (?form=<provider>). A refused login comes
+// back to the same form with a notice. External providers (oidc) stay buttons,
+// and the dev login stays a link.
+func (w *Web) loginPage(res http.ResponseWriter, r *http.Request, status int, notice, selected string) {
 	_, user, err := w.d.Sessions.Load(r)
-	data := &pageData{Title: "Вход", BaseURL: w.d.Cfg.PublicBaseURL, CSRF: w.d.Sessions.EnsureCSRF(res, r),
-		DevLogin: w.d.DevLoginEmail != "", Next: sanitizeNext(r.URL.Query().Get("next")), Flash: notice}
+	next := sanitizeNext(r.PostFormValue("next"))
+	if next == "/dashboard" {
+		if q := sanitizeNext(r.URL.Query().Get("next")); q != "/dashboard" {
+			next = q
+		}
+	}
+	if selected == "" {
+		selected = r.FormValue("form")
+	}
+	variants := make([]loginForm, 0, len(w.d.Providers))
+	providers := make([]string, 0, len(w.d.Providers))
 	for _, p := range w.d.Providers {
-		if form, ok := p.(auth.PasswordForm); ok && form.PasswordForm() {
-			if data.PasswordForm == "" {
-				data.PasswordForm, data.Next = p.CallbackPath(), sanitizeNext(r.PostFormValue("next"))
-			}
+		if form, ok := p.(auth.LoginFormProvider); ok {
+			variants = append(variants, loginForm{LoginForm: form.LoginForm(), Name: p.Name(), Action: p.CallbackPath()})
 			continue
 		}
-		data.Providers = append(data.Providers, p.Name())
+		providers = append(providers, p.Name())
+	}
+	data := &pageData{Title: "Вход", BaseURL: w.d.Cfg.PublicBaseURL, CSRF: w.d.Sessions.EnsureCSRF(res, r),
+		DevLogin: w.d.DevLoginEmail != "", Providers: providers, Next: next, Flash: notice}
+	pick := -1
+	for i := range variants {
+		if variants[i].Name == selected {
+			pick = i
+		}
+	}
+	if pick < 0 && len(variants) > 0 {
+		pick = 0
+	}
+	if pick >= 0 {
+		data.Form = &variants[pick]
+		for i := range variants {
+			if i == pick {
+				continue
+			}
+			u := "/login?form=" + url.QueryEscape(variants[i].Name)
+			if next != "/dashboard" {
+				u += "&next=" + url.QueryEscape(next)
+			}
+			data.OtherForms = append(data.OtherForms, loginSwitch{Label: switchLabel(variants[i].Name), URL: u})
+		}
 	}
 	if err == nil {
 		data.User = user
@@ -358,9 +421,13 @@ func (w *Web) finish(res http.ResponseWriter, r *http.Request, p auth.LoginProvi
 	id, next, err := p.Finish(res, r)
 	if err != nil {
 		slog.WarnContext(r.Context(), "login rejected", "provider", p.Name(), "err", err)
-		if form, ok := p.(auth.PasswordForm); ok && form.PasswordForm() {
-			// Back to the form, saying no more than the service knows.
-			w.loginPage(res, r, http.StatusUnauthorized, "Неверный email или пароль. Пять неудач подряд блокируют аккаунт на 15 минут.")
+		if _, ok := p.(auth.LoginFormProvider); ok {
+			// Back to the forms, saying no more than the service knows.
+			notice := "Неверный логин или пароль."
+			if p.Name() == "password" {
+				notice = "Неверный email или пароль. Пять неудач подряд блокируют аккаунт на 15 минут."
+			}
+			w.loginPage(res, r, http.StatusUnauthorized, notice, p.Name())
 			return
 		}
 		w.fail(res, r, domain.E(domain.KindUnauthorized, "вход не удался: %v", err))

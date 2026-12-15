@@ -197,12 +197,27 @@ type FormLogin interface {
 	FormLogin() bool
 }
 
-// PasswordForm marks a form-login provider that signs in with an email and a
-// password. The login page draws its form in the site's style, so the provider
-// brings no page of its own: its Begin only leads back to the login page.
-type PasswordForm interface {
+// LoginField is one input of a login form the site page draws.
+type LoginField struct {
+	Name         string
+	Label        string
+	Type         string // email, text or password
+	Autocomplete string
+	Autofocus    bool
+}
+
+// LoginForm is the form a provider asks the login page to draw for it.
+type LoginForm struct {
+	Fields []LoginField
+	Button string
+}
+
+// LoginFormProvider marks a form-login provider whose form the login page
+// draws in the site's style: the provider brings no page of its own, Begin
+// only leads back to the login page, and a refused login returns to it.
+type LoginFormProvider interface {
 	FormLogin
-	PasswordForm() bool
+	LoginForm() LoginForm
 }
 
 // ---- dashboard sessions ----
