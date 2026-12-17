@@ -3,7 +3,8 @@
 #   branches dev**      -> tag = commit hash        (integration images)
 #   tags vX.Y.Z on main -> tags X.Y.Z and latest    (releases)
 #
-# Nothing is published before both images pass a smoke test on the runner.
+# Nothing is published before the code checks pass (the go workflow, reused)
+# and both images pass a smoke test on the runner.
 name: images
 
 on:
@@ -29,7 +30,13 @@ env:
   PLATFORMS: linux/amd64,linux/arm64
 
 jobs:
+  tests:
+    # Build, vet, gofmt, unit and integration tests: the same checks every
+    # branch goes through, not a copy of them.
+    uses: ./.github/workflows/go.yml
+
   publish:
+    needs: tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

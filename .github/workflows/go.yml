@@ -1,0 +1,70 @@
+# Checks the Go code on every branch and pull request: build, vet, formatting
+# and the unit tests, then the integration tests against real Postgres, MinIO
+# and OpenLDAP in Docker — run, not skipped. The image workflow reuses this one
+# (workflow_call) instead of repeating the checks, so nothing is published from
+# code that did not pass them.
+name: go
+
+on:
+  push:
+    branches: ["**"]
+    tags-ignore: ["**"]
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: go-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: build, vet, gofmt, unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Build and vet
+        run: |
+          set -euo pipefail
+          go build ./...
+          go vet ./...
+
+      - name: Formatting
+        run: |
+          set -euo pipefail
+          # gofmt -l prints the files that differ; any output is a failure.
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "not gofmt-formatted:" >&2
+            echo "$unformatted" >&2
+            exit 1
+          fi
+
+      - name: Unit tests
+        run: go test ./...
+
+  integration:
+    name: integration tests (Postgres, MinIO, OpenLDAP)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      # The runner's Docker runs the real servers through testcontainers.
+      # Nothing here needs a secret: the containers are local and throw-away.
+      - name: Storage integration tests
+        run: AIFOLIO_IT=1 go test -count=1 ./internal/store/blobs3/... ./internal/store/blobpg/... ./internal/storagecheck/...
+
+      - name: LDAP integration test
+        run: AIFOLIO_LDAP_IT=1 go test -count=1 -run TestLoginAgainstOpenLDAP ./internal/auth/ldap/...
