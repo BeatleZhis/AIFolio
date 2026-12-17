@@ -157,6 +157,7 @@ type pageData struct {
 	Form        *loginForm
 	OtherForms  []loginSwitch
 	Next        string
+	List        listView
 	Flash       string
 	Artifact    artifacts.ArtifactInfo
 	Artifacts   []artifacts.ArtifactInfo
@@ -466,12 +467,50 @@ func when(t *time.Time) string {
 
 func (w *Web) list(r *http.Request, p *auth.Principal, data *pageData) (string, error) {
 	data.Title = "Мои артефакты"
-	items, err := w.d.Svc.ListArtifactsIncludingClosed(r.Context(), p, 200, 0)
-	for i := range items {
-		items[i].UpdatedAt = localStamp(items[i].UpdatedAt)
+	all, err := w.listAll(r, p)
+	if err != nil {
+		return "list", err
 	}
-	data.Artifacts = items
-	return "list", err
+	view := parseListQuery(r)
+	view.All = len(all)
+	for i := range all {
+		if all[i].Deleted {
+			view.Closed++
+		}
+	}
+	matched := applyListFilters(all, view)
+	sortArtifacts(matched, view.Sort, view.Dir)
+	view.Matched = len(matched)
+	if len(matched) > listPageSize {
+		matched = matched[:listPageSize]
+		view.Truncated = true
+	}
+	view.Shown = len(matched)
+	for i := range matched {
+		matched[i].UpdatedAt = localStamp(matched[i].UpdatedAt)
+	}
+	data.List = view
+	data.Artifacts = matched
+	return "list", nil
+}
+
+// listAll walks the owner's artifacts, closed ones included, page by page.
+func (w *Web) listAll(r *http.Request, p *auth.Principal) ([]artifacts.ArtifactInfo, error) {
+	if listScanLimit <= 0 {
+		return nil, nil
+	}
+	var all []artifacts.ArtifactInfo
+	for offset := 0; offset < listScanLimit; offset += 200 {
+		page, err := w.d.Svc.ListArtifactsIncludingClosed(r.Context(), p, 200, offset)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, page...)
+		if len(page) < 200 {
+			break
+		}
+	}
+	return all, nil
 }
 
 func (w *Web) detail(r *http.Request, p *auth.Principal, data *pageData) (string, error) {

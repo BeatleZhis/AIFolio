@@ -26,6 +26,7 @@ import (
 	"github.com/BeatleZhis/AIFolio/internal/auth"
 	"github.com/BeatleZhis/AIFolio/internal/config"
 	"github.com/BeatleZhis/AIFolio/internal/domain"
+	"github.com/BeatleZhis/AIFolio/internal/store"
 	"github.com/BeatleZhis/AIFolio/internal/worker"
 )
 
@@ -979,9 +980,16 @@ func TestClosedLinkCanBeRestoredFromTheDashboard(t *testing.T) {
 	if res, _ := h.tool("list_artifacts", nil); strings.Contains(h.text(res)+string(res.StructuredContent), id) {
 		h.t.Fatal("a closed link is visible to agents")
 	}
-	// The dashboard keeps it and tells the truth about it.
-	if status, _, page = h.send(b, "GET", "/dashboard", nil); status != http.StatusOK || !strings.Contains(page, ">закрыта</a>") {
-		h.t.Fatalf("the closed link vanished from the list: %d", status)
+	// The dashboard hides closed links by default; the closed list keeps them
+	// and tells the truth about them.
+	if status, _, page = h.send(b, "GET", "/dashboard", nil); status != http.StatusOK || strings.Contains(page, ">закрыта</a>") {
+		h.t.Fatalf("a closed link stayed in the default list: %d", status)
+	}
+	if status, _, page = h.send(b, "GET", "/dashboard?state=closed", nil); status != http.StatusOK || !strings.Contains(page, ">закрыта</a>") {
+		h.t.Fatalf("the closed link vanished from the closed list: %d", status)
+	}
+	if status, _, page = h.send(b, "GET", "/dashboard?state=all", nil); status != http.StatusOK || !strings.Contains(page, ">закрыта</a>") {
+		h.t.Fatalf("the closed link vanished from the all list: %d", status)
 	}
 	if status, _, page = h.send(b, "GET", "/dashboard/artifacts/"+id, nil); status != http.StatusOK || !strings.Contains(page, "Восстановить") || !strings.Contains(page, "ссылка закрыта") {
 		h.t.Fatalf("the page of a closed link offers no way back: %d", status)
@@ -1002,6 +1010,124 @@ func TestClosedLinkCanBeRestoredFromTheDashboard(t *testing.T) {
 	}
 	if status, _, page = h.send(b, "GET", "/dashboard/artifacts/"+id, nil); status != http.StatusOK || strings.Contains(page, "Восстановить") {
 		h.t.Fatal("a restored artifact still offers a restore")
+	}
+}
+
+// The artifact list hides closed links by default and filters/sorts the rest:
+// state, format, publication, title search, sort by title or update time (#49).
+func TestArtifactListFiltersAndSort(t *testing.T) {
+	h := newHarness(t)
+	publish := func(key, format, title, content string) string {
+		h.t.Helper()
+		res, rpcErr := h.tool("publish_artifact", map[string]any{"content": content, "format": format, "title": title, "idempotency_key": key, "wait_seconds": 0})
+		if rpcErr != nil {
+			h.t.Fatal(rpcErr)
+		}
+		out := h.decode(res)
+		if got := h.settle(out.Build.BuildID); got.Status != domain.BuildSucceeded {
+			h.t.Fatalf("%s: build %s (%s)", key, got.Status, got.Error)
+		}
+		time.Sleep(1050 * time.Millisecond) // stamps have second precision: keep them distinct
+		return out.Artifact.ArtifactID
+	}
+	beta := publish("l1", "markdown", "Бета", "# Бета\n\nТекст.\n")
+	publish("l2", "markdown", "альфа", "# альфа\n\nТекст.\n")
+	publish("l3", "html", "Яблоко", "<!DOCTYPE html><html><head><title>Яблоко</title></head><body><p>x</p></body></html>")
+	// Never published: a row without a build.
+	now := time.Now().UTC()
+	draft := domain.NewID()
+	if err := h.app.Store.InTx(context.Background(), func(ctx context.Context, q *store.Q) error {
+		return q.InsertArtifact(ctx, &domain.Artifact{ID: draft, OwnerID: h.user.ID, ConnectionID: "test", Title: "Черновик",
+			Format: domain.FormatMarkdown, Visibility: domain.VisibilityLink, Version: 1, CreatedAt: now, UpdatedAt: now})
+	}); err != nil {
+		h.t.Fatal(err)
+	}
+	b := h.browser()
+	rec := httptest.NewRecorder()
+	h.app.Sessions.Start(rec, httptest.NewRequest("GET", "/", nil), h.user.ID)
+	b.Jar.SetCookies(u(h.server.URL), rec.Result().Cookies())
+	list := func(query string) string {
+		h.t.Helper()
+		status, _, page := h.send(b, "GET", "/dashboard"+query, nil)
+		if status != http.StatusOK {
+			h.t.Fatalf("GET /dashboard%s: %d", query, status)
+		}
+		return page
+	}
+	order := func(page string, titles ...string) {
+		h.t.Helper()
+		last := -1
+		for _, title := range titles {
+			i := strings.Index(page, ">"+title+"</a>")
+			if i < 0 {
+				h.t.Fatalf("list lacks %q", title)
+			}
+			if i < last {
+				h.t.Fatalf("list order is wrong around %q", title)
+			}
+			last = i
+		}
+	}
+	// Default: only active artifacts, newest update first; filters are on the page.
+	page := list("")
+	for _, want := range []string{`name="q"`, `name="state"`, `name="format"`, `name="published"`, `name="sort"`, `name="dir"`, "Показать"} {
+		if !strings.Contains(page, want) {
+			h.t.Fatalf("filters lack %q", want)
+		}
+	}
+	order(page, "Черновик", "Яблоко", "альфа", "Бета")
+	// By title: case-insensitive, А→Я, and the direction flips it.
+	order(list("?sort=title"), "альфа", "Бета", "Черновик", "Яблоко")
+	order(list("?sort=title&dir=desc"), "Яблоко", "Черновик", "Бета", "альфа")
+	// By time, oldest first.
+	order(list("?sort=updated&dir=asc"), "Бета", "альфа", "Яблоко", "Черновик")
+	// Format, publication and title filters.
+	if page = list("?format=html"); !strings.Contains(page, ">Яблоко</a>") || strings.Contains(page, ">Бета</a>") {
+		h.t.Fatal("the format filter let another format through")
+	}
+	if page = list("?published=no"); !strings.Contains(page, ">Черновик</a>") || strings.Contains(page, ">альфа</a>") {
+		h.t.Fatal("the publication filter is wrong for an unpublished artifact")
+	}
+	if page = list("?published=yes"); strings.Contains(page, ">Черновик</a>") || !strings.Contains(page, ">альфа</a>") {
+		h.t.Fatal("the publication filter let an unpublished artifact through")
+	}
+	if page = list("?q=" + url.QueryEscape("АЛЬФ")); !strings.Contains(page, ">альфа</a>") || strings.Contains(page, ">Бета</a>") {
+		h.t.Fatal("the title search is not a case-insensitive substring")
+	}
+	// Filters combine with each other and with the sort.
+	order(list("?format=markdown&sort=title"), "альфа", "Бета", "Черновик")
+	order(list("?q="+url.QueryEscape("е")+"&format=markdown&sort=title"), "Бета", "Черновик")
+	// Nothing matched: its own empty state with a reset link.
+	page = list("?q=" + url.QueryEscape("нет-такого"))
+	if !strings.Contains(page, "Ничего не найдено") || !strings.Contains(page, `href="/dashboard"`) {
+		h.t.Fatal("the filtered empty list looks like an empty account")
+	}
+	// Closing a link removes it from the default list; state brings it back.
+	csrf := hiddenValue(list("?state=all"), "_csrf")
+	if status, _, _ := h.send(b, "POST", "/dashboard/artifacts/"+beta+"/delete", url.Values{"_csrf": {csrf}, "version": {"1"}}); status != http.StatusSeeOther {
+		h.t.Fatalf("delete: %d", status)
+	}
+	if page = list(""); strings.Contains(page, ">Бета</a>") || !strings.Contains(page, ">альфа</a>") {
+		h.t.Fatal("a closed link stayed in the default list")
+	}
+	if page = list("?state=closed"); !strings.Contains(page, ">Бета</a>") || strings.Contains(page, ">альфа</a>") {
+		h.t.Fatal("the closed state does not show exactly the closed links")
+	}
+	if page = list("?state=all"); !strings.Contains(page, ">Бета</a>") || !strings.Contains(page, ">альфа</a>") {
+		h.t.Fatal("the all state hides something")
+	}
+	// A truly empty account keeps the onboarding hint; an empty closed state
+	// says so instead.
+	empty := newHarness(t)
+	rec = httptest.NewRecorder()
+	empty.app.Sessions.Start(rec, httptest.NewRequest("GET", "/", nil), empty.user.ID)
+	eb := empty.browser()
+	eb.Jar.SetCookies(u(empty.server.URL), rec.Result().Cookies())
+	if status, _, body := empty.send(eb, "GET", "/dashboard", nil); status != http.StatusOK || !strings.Contains(body, "Пока пусто") {
+		h.t.Fatalf("empty account: %d", status)
+	}
+	if status, _, body := empty.send(eb, "GET", "/dashboard?state=closed", nil); status != http.StatusOK || !strings.Contains(body, "Закрытых артефактов нет") {
+		h.t.Fatalf("empty closed list: %d", status)
 	}
 }
 

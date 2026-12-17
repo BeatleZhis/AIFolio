@@ -377,6 +377,25 @@ func (q *Q) CountArtifacts(ctx context.Context, ownerID string) (int64, error) {
 	return n, err
 }
 
+// AllArtifacts returns every artifact of every owner, closed ones included:
+// storage verification and maintenance work across accounts.
+func (q *Q) AllArtifacts(ctx context.Context) ([]domain.Artifact, error) {
+	rows, err := q.query(ctx, "SELECT "+artifactCols+" FROM artifacts ORDER BY id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.Artifact
+	for rows.Next() {
+		a, err := scanArtifact(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *a)
+	}
+	return out, rows.Err()
+}
+
 // ListArtifacts returns the owner's artifacts, newest first; closed links
 // (soft-deleted) are left out unless asked for.
 func (q *Q) ListArtifacts(ctx context.Context, ownerID string, limit, offset int, includeClosed bool) ([]domain.Artifact, error) {
@@ -541,6 +560,44 @@ func (q *Q) ListSucceededBuilds(ctx context.Context, artifactID string, limit in
 			return nil, err
 		}
 		out = append(out, *b)
+	}
+	return out, rows.Err()
+}
+
+// BuildBodyRef is a build's body bookkeeping without the bodies: keys, sizes
+// and whether a body lives inline in the row. Storage verification reads this
+// instead of loading every body into memory.
+type BuildBodyRef struct {
+	ID           string
+	ArtifactID   string
+	Status       domain.BuildStatus
+	SourceKey    string
+	SourceSize   int64
+	SourceInline bool
+	HTMLKey      string
+	HTMLSize     int64
+	HTMLInline   bool
+}
+
+// BuildBodyRefs returns the body bookkeeping of every build, in id order.
+func (q *Q) BuildBodyRefs(ctx context.Context) ([]BuildBodyRef, error) {
+	rows, err := q.query(ctx, "SELECT id, artifact_id, status, source_key, source_size, "+
+		"CASE WHEN source_inline IS NULL THEN 0 ELSE 1 END, html_key, html_size, "+
+		"CASE WHEN html_inline IS NULL THEN 0 ELSE 1 END FROM builds ORDER BY id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []BuildBodyRef
+	for rows.Next() {
+		var b BuildBodyRef
+		var sourceKey, htmlKey sql.NullString
+		if err := rows.Scan(&b.ID, &b.ArtifactID, &b.Status, &sourceKey, &b.SourceSize, &b.SourceInline,
+			&htmlKey, &b.HTMLSize, &b.HTMLInline); err != nil {
+			return nil, err
+		}
+		b.SourceKey, b.HTMLKey = sourceKey.String, htmlKey.String
+		out = append(out, b)
 	}
 	return out, rows.Err()
 }

@@ -23,6 +23,7 @@ import (
 	"github.com/BeatleZhis/AIFolio/internal/config"
 	"github.com/BeatleZhis/AIFolio/internal/domain"
 	"github.com/BeatleZhis/AIFolio/internal/render"
+	"github.com/BeatleZhis/AIFolio/internal/storagecheck"
 	"github.com/BeatleZhis/AIFolio/internal/worker"
 )
 
@@ -37,6 +38,7 @@ const usage = `usage: aifolio <command> [flags]
   migrate    apply database migrations and exit
   render     render Job entrypoint (reads $AIFOLIO_WORK/source.zip)
   transfer   transfer Job entrypoint: fetch | upload
+  storage    verify — check the metadata against the blob store (read-only)
   user       create --email <email> [--name <name>]
   token      create --email <email> --label <name> [--ttl 2160h]
              list --email <email>
@@ -63,6 +65,8 @@ func main() {
 		err = renderJob(ctx)
 	case "transfer":
 		err = transferJob(ctx, args)
+	case "storage":
+		err = storageCmd(ctx, args)
 	case "user":
 		err = userCmd(ctx, args)
 	case "token":
@@ -75,7 +79,10 @@ func main() {
 		os.Exit(2)
 	}
 	if err != nil && !errors.Is(err, context.Canceled) {
-		slog.Error("aifolio failed", "command", os.Args[1], "err", err)
+		// storage verify has already printed its report: the exit code is the answer.
+		if !errors.Is(err, storagecheck.ErrMismatch) {
+			slog.Error("aifolio failed", "command", os.Args[1], "err", err)
+		}
 		os.Exit(1)
 	}
 }
@@ -184,6 +191,38 @@ func withStore(ctx context.Context, fn func(a *app.App) error) error {
 	}
 	defer a.Close()
 	return fn(a)
+}
+
+const storageUsage = "usage: aifolio storage verify"
+
+// storageCmd runs read-only storage checks. `storage verify` compares the
+// metadata with the blob store and exits 1 on any discrepancy; it opens the
+// stores without migrating, so it changes nothing.
+func storageCmd(ctx context.Context, args []string) error {
+	if len(args) == 0 || args[0] != "verify" {
+		return errors.New(storageUsage)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if err := cfg.Validate(""); err != nil {
+		return err
+	}
+	st, blobs, closeStores, err := app.OpenStorage(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer closeStores()
+	report, err := storagecheck.Verify(ctx, st, blobs)
+	if err != nil {
+		return err
+	}
+	report.Write(os.Stdout)
+	if !report.OK() {
+		return storagecheck.ErrMismatch
+	}
+	return nil
 }
 
 const userUsage = "usage: aifolio user create --email <email> [--name <name>] | aifolio user set-password --email <email> --password-stdin"
