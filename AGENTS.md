@@ -15,6 +15,7 @@ gofmt -l .                                         # должно быть пу�
 # интеграция с реальными Postgres/MinIO и OpenLDAP (нужен Docker), иначе skip
 AIFOLIO_IT=1 go test ./internal/store/blobs3/... ./internal/store/blobpg/...
 AIFOLIO_LDAP_IT=1 go test -run TestLoginAgainstOpenLDAP ./internal/auth/ldap/...
+AIFOLIO_IT=1 go test ./internal/storagecheck/...   # проверка хранилища на Postgres и MinIO
 
 # локальный запуск (SQLite + диск; для рендера нужен quarto)
 AIFOLIO_PUBLIC_BASE_URL=http://localhost:8080 AIFOLIO_TRANSFER_SECRET="$(openssl rand -hex 32)" \
@@ -34,7 +35,7 @@ deploy/helm/test-render.sh && deploy/helm/validate-schemas.sh
 
 | Пакет | Ответственность |
 |---|---|
-| `cmd/aifolio` | CLI: `serve`, `worker`, `migrate`, `render` и `transfer` (внутри Job), `user`, `token` |
+| `cmd/aifolio` | CLI: `serve`, `worker`, `migrate`, `render` и `transfer` (внутри Job), `storage verify`, `user`, `token` |
 | `internal/app` | Сборка всего: хранилища, авторизация, HTTP, worker; `Onboard` публикует приветственный документ |
 | `internal/domain` | Сущности и словарь ошибок (`domain.Error` → HTTP-статус и префикс ошибки MCP) |
 | `internal/config` | Всё окружение `AIFOLIO_*` и валидация по роли (`serve`, `worker`) |
@@ -45,6 +46,7 @@ deploy/helm/test-render.sh && deploy/helm/validate-schemas.sh
 | `internal/build` | Контракты исполнителя и transfer; `local` (подпроцесс), `httptransfer` (клиент Job) |
 | `internal/build/k8sjob` | Job-манифест и исполнитель через client-go |
 | `internal/worker` | Очередь: claim по CAS, таймауты, отмена superseded-сборок, heartbeat |
+| `internal/storagecheck` | Read-only сверка метаданных с blob-хранилищем для `aifolio storage verify` |
 | `internal/mcpserver` | Инструменты и промпты MCP, маппинг ошибок |
 | `internal/api` | HTTP: JSON API, `/mcp`, `/.well-known`, transfer-эндпоинты, health |
 | `internal/web` | Публичный reader и дашборд (шаблоны — в `templates.go`) |
@@ -89,6 +91,8 @@ deploy/helm/test-render.sh && deploy/helm/validate-schemas.sh
 ## Известные тонкости
 
 - Переменные окружения в чарте: поля чарта и `config` (любой `AIFOLIO_*` уходит в ConfigMap), секретные — ключами `AIFOLIO_*` в Secret приложения (ESO: пустой `externalSecret.keys` (по умолчанию) — объект целиком через `dataFrom.extract`, его свойства и есть имена переменных, ключи не проверяются; перечисленный `externalSecret.keys` — полные имена `AIFOLIO_*` (свойство с тем же именем; `AIFOLIO_ИМЯ=СВОЙСТВО` — свойство с другим именем; имя без `AIFOLIO_` отвергается) с проверкой; для коротких имён — `externalSecret.template`); для остального (`TZ`, прокси) — `extraEnv`/`extraEnvFrom` в контейнерах API, воркера и init-контейнера миграции. Порядок `envFrom`: сначала Secret, потом ConfigMap — значения чарта побеждают одноимённые переменные из Secret, а Secret добавляет только то, чего в ConfigMap нет. Раньше было наоборот, и посторонняя `AIFOLIO_AUTH_LOGIN_PROVIDERS=password` в Secret перекрывала `ldap` из values (отсюда была форма Email вместо LDAP). Не добавляйте в `extraEnv` то, у чего есть поле: `extraEnv` и Secret применяются после ConfigMap.
+- Проверка хранилища — `aifolio storage verify` (`internal/storagecheck`): только читает, **не применяет миграции**; открывает хранилища через `app.OpenStorage`, поэтому на пустой базе сначала `migrate`. Сверяет опубликованные ревизии и все тела, на которые ссылаются сборки (включая закрытые), с blob-хранилищем: `missing`, `size`, `unreadable`, `metadata`, `extra`; код выхода 1 при расхождении. Runbook восстановления (копия базы и тел, порядок восстановления, проверка на compose-стенде) — `docs/runbook-backup.md`. Compose-стенд: PostgreSQL 18 — том в `/var/lib/postgresql`; MinIO из bitnami-образа под non-root — `user: "0:0"`; worker стартует renderer-бинарник напрямую (`/usr/local/bin/aifolio`), потому что `ENTRYPOINT offline` режет сеть всему процессу; хост-порт API — `AIFOLIO_HTTP_PORT` (менять вместе с `AIFOLIO_PUBLIC_BASE_URL`).
+- Список артефактов в дашборде (`/dashboard`): по умолчанию закрытые ссылки скрыты; фильтры и сортировка — в query-параметрах (`state=active|closed|all`, `format=markdown|html|qmd`, `published=yes|no`, `q`, `sort=updated|title`, `dir=desc|asc`) и GET-форме без JS; лимит показа — 200, просмотр идёт страницами до 2000. Время в `ArtifactInfo.UpdatedAt` — с секундной точностью, поэтому при равных секундах порядок сохраняется из SQL (`updated_at DESC`), а не перемешивается.
 - Вход по LDAP настраивается значениями `auth.ldap` (`url`, `baseDn`, `bindDn`, `userFilter`, `groupBaseDn`, `groupFilter`, `startTLS`, `insecureSkipVerify`, `roleGroups`); пароль сервисного аккаунта — в Secret приложения ключом `AIFOLIO_LDAP_BIND_PASSWORD`. `insecureSkipVerify` — явный выбор для самоподписанного сертификата каталога (FreeIPA), по умолчанию проверка включена; `startTLS` по умолчанию включён, а FreeIPA простой bind без шифрования отклоняет. Группы сопоставляются с ролями по `cn` или полному DN; тесты рендера проверяют, что оба ключа доезжают до ConfigMap.
 - Даты в YAML front matter читаются как временные типы; `documentText` канонизирует их в `YYYY-MM-DD`. Новые допустимые ключи метаданных добавляйте в `metadataKeys`.
 - `wait_seconds`: отсутствует — ждать по умолчанию, `0` — не ждать.

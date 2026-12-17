@@ -157,6 +157,28 @@ func openBlobs(ctx context.Context, cfg *config.Config) (store.BlobStore, error)
 	}
 }
 
+// OpenStorage connects the metadata and blob stores without migrating and
+// without building the service. Read-only commands such as `storage verify`
+// use it: opening must not change anything.
+func OpenStorage(ctx context.Context, cfg *config.Config) (store.Store, store.BlobStore, func(), error) {
+	st, err := store.Open(ctx, store.MetaConfig{Driver: cfg.Meta.Driver, SQLitePath: cfg.Meta.SQLitePath, PostgresDSN: cfg.Meta.PostgresDSN})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	blobs, err := openBlobs(ctx, cfg)
+	if err != nil {
+		_ = st.Close()
+		return nil, nil, nil, err
+	}
+	closer := func() {
+		if c, ok := blobs.(io.Closer); ok {
+			_ = c.Close()
+		}
+		_ = st.Close()
+	}
+	return st, blobs, closer, nil
+}
+
 // Handler builds the full HTTP surface. On the public hosts only the reader
 // (and the probes) exist, so a reader hostname can never reach the dashboard.
 func (a *App) Handler(ready func() error) http.Handler {

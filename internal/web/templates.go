@@ -20,6 +20,7 @@ button.danger,.btn.danger{background:transparent;color:var(--bad);border-color:v
 button.secondary:hover,button.danger:hover,.btn.secondary:hover,.btn.danger:hover,a.btn:hover{filter:none;background:color-mix(in srgb,currentColor 10%,transparent)}
 input,select{font:inherit;padding:.4rem .6rem;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--fg);max-width:100%}
 label{display:block;margin:.6rem 0 .25rem;color:var(--muted)}.row{display:flex;gap:.8rem;align-items:end;flex-wrap:wrap}.row>*{flex:1 1 12rem}
+.filters{display:flex;gap:.8rem;align-items:end;flex-wrap:wrap}.filters>div{flex:1 1 8.5rem}.filters .filter-actions{flex:0 0 auto;display:flex;gap:.5rem;align-items:center}.filters input,.filters select{width:100%}.list-summary{margin:0 0 .5rem}
 .badge{display:inline-block;padding:.1rem .55rem;border-radius:999px;font-size:.8rem;border:1px solid var(--line)}
 .badge.succeeded{color:var(--ok);border-color:var(--ok)}.badge.failed,.badge.cancelled{color:var(--bad);border-color:var(--bad)}
 .badge.queued,.badge.running,.badge.staging{color:var(--warn);border-color:var(--warn)}
@@ -54,11 +55,20 @@ const loginTmpl = `{{define "content"}}<h1>Вход</h1>
 
 const listTmpl = `{{define "content"}}<h1>Мои артефакты</h1>
 {{if .Flash}}<div class="card notice">{{.Flash}}</div>{{end}}
-<div class="card"><table><tr><th>Заголовок</th><th>Формат</th><th>Сборка</th><th>Обновлён</th><th></th></tr>
+<div class="card"><form class="filters" method="get" action="/dashboard">
+<div><label for="f-q">Поиск по названию</label><input id="f-q" name="q" type="search" value="{{.List.Query}}" placeholder="часть названия"></div>
+<div><label for="f-state">Состояние</label><select id="f-state" name="state"><option value="active"{{if eq .List.State "active"}} selected{{end}}>Активные</option><option value="closed"{{if eq .List.State "closed"}} selected{{end}}>Закрытые</option><option value="all"{{if eq .List.State "all"}} selected{{end}}>Все</option></select></div>
+<div><label for="f-format">Формат</label><select id="f-format" name="format"><option value="">Любой</option><option value="markdown"{{if eq .List.Format "markdown"}} selected{{end}}>Markdown</option><option value="html"{{if eq .List.Format "html"}} selected{{end}}>HTML</option><option value="qmd"{{if eq .List.Format "qmd"}} selected{{end}}>Quarto</option></select></div>
+<div><label for="f-pub">Публикация</label><select id="f-pub" name="published"><option value="">Любая</option><option value="yes"{{if eq .List.Published "yes"}} selected{{end}}>Опубликован</option><option value="no"{{if eq .List.Published "no"}} selected{{end}}>Не опубликован</option></select></div>
+<div><label for="f-sort">Сортировка</label><select id="f-sort" name="sort"><option value="updated"{{if eq .List.Sort "updated"}} selected{{end}}>По времени</option><option value="title"{{if eq .List.Sort "title"}} selected{{end}}>По названию</option></select></div>
+<div><label for="f-dir">Порядок</label><select id="f-dir" name="dir"><option value="desc"{{if eq .List.Dir "desc"}} selected{{end}}>По убыванию</option><option value="asc"{{if eq .List.Dir "asc"}} selected{{end}}>По возрастанию</option></select></div>
+<div class="filter-actions"><button>Показать</button>{{if .List.Reset}}<a class="btn secondary" href="/dashboard">Сбросить</a>{{end}}</div>
+</form></div>
+<div class="card">{{if .List.Matched}}<p class="muted list-summary">Найдено: {{.List.Matched}}{{if .List.Truncated}}, показаны первые {{.List.Shown}}{{end}}.{{if and .List.Closed (ne .List.State "closed")}} Закрытых: {{.List.Closed}}.{{end}}</p>{{end}}<table><tr><th>Заголовок</th><th>Формат</th><th>Сборка</th><th>Обновлён</th><th></th></tr>
 {{range .Artifacts}}<tr><td><a href="/dashboard/artifacts/{{.ArtifactID}}">{{.Title}}</a></td><td>{{.Format}}</td>
 <td><span class="badge {{if .LatestBuild}}{{.LatestBuild.Status}}{{else}}{{if .Published}}succeeded{{else}}queued{{end}}{{end}}">{{if .LatestBuild}}{{.LatestBuild.Status}}{{else if .Published}}succeeded{{else}}—{{end}}</span></td>
-<td class="muted">{{.UpdatedAt}}</td><td>{{if .Published}}<a class="btn secondary" href="{{.URL}}" target="_blank" rel="noopener">Открыть</a>{{else if .Deleted}}<a class="muted" href="/dashboard/artifacts/{{.ArtifactID}}">закрыта</a>{{end}}</td></tr>
-{{else}}<tr><td colspan="5" class="muted">Пока пусто. Опубликуйте первый документ через MCP-инструмент <code>publish_artifact</code>.</td></tr>{{end}}</table></div>
+<td class="muted">{{.UpdatedAt}}</td><td>{{if .Published}}<a class="btn secondary" href="{{.URL}}" target="_blank" rel="noopener">Открыть</a>{{else if .Deleted}}<a class="muted" href="/dashboard/artifacts/{{.ArtifactID}}">закрыта</a>{{end}}</td></tr>{{end}}
+{{if not .Artifacts}}<tr><td colspan="5" class="muted">{{if .List.Filtered}}{{if eq .List.State "closed"}}Закрытых артефактов нет.{{else}}Ничего не найдено по выбранным условиям.{{end}} <a href="/dashboard">Сбросить</a>{{else if .List.Closed}}Активных артефактов нет. Закрытых: {{.List.Closed}} — <a href="/dashboard?state=closed">показать закрытые</a>.{{else}}Пока пусто. Опубликуйте первый документ через MCP-инструмент <code>publish_artifact</code>.{{end}}</td></tr>{{end}}</table></div>
 <p class="muted">Публикация: <code>POST {{.BaseURL}}/mcp</code> с заголовком <code>Authorization: Bearer &lt;токен&gt;</code>. Токены — на вкладке <a href="/dashboard/connections">Подключения</a>.</p>{{end}}`
 
 const detailTmpl = `{{define "content"}}<div class="page-head"><h1>{{.Artifact.Title}}</h1><div class="actions">{{if .Artifact.Published}}<a class="btn" href="{{.Artifact.URL}}" target="_blank" rel="noopener">Открыть</a>{{end}}{{if .Deleted}}<form class="inline" method="post" action="/dashboard/artifacts/{{.Artifact.ArtifactID}}/restore"><input type="hidden" name="_csrf" value="{{.CSRF}}"><input type="hidden" name="version" value="{{.Artifact.Version}}"><button class="secondary">Восстановить</button></form>{{else}}<form class="inline" method="post" action="/dashboard/artifacts/{{.Artifact.ArtifactID}}/delete" data-confirm="Закрыть публичную ссылку? Через 30 дней документ будет удалён безвозвратно."><input type="hidden" name="_csrf" value="{{.CSRF}}"><input type="hidden" name="version" value="{{.Artifact.Version}}"><button class="danger">Удалить</button></form>{{end}}</div></div>

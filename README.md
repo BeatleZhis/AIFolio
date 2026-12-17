@@ -150,7 +150,7 @@ docker build --target renderer -t aifolio-renderer:dev --build-arg VERSION="$(gi
 
 ```bash
 helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
-  --version 0.1.21 --namespace aifolio --create-namespace -f values.yaml
+  --version 0.1.22 --namespace aifolio --create-namespace -f values.yaml
 ```
 
 Топологию выбирает один переключатель `mode`, как `VMSingle` и `VMCluster` у Victoria Metrics. Остальное — производное от него: чарт отказывается рендерить настройки, которые режиму противоречат.
@@ -251,6 +251,19 @@ deploy/homelab/argocd-sync.sh vX.Y.Z --push   # подготовить, зако
 ### Kustomize
 
 `kubectl apply -k deploy/k8s` остаётся для быстрой проверки без чарта; набор эквивалентен чарту с включёнными кластером PostgreSQL, ExternalSecret и Ingress.
+
+## Резервное копирование и проверка целостности
+
+Хранилище проверяется командой `aifolio storage verify`: она только читает и сверяет метаданные с телами — у каждой опубликованной ревизии есть тело нужного размера, все объекты, на которые ссылаются сборки, на месте, лишних объектов нет. При расхождении печатается список и возвращается код 1.
+
+```bash
+# compose-стенд
+docker compose -f deploy/compose.yaml run --rm api storage verify
+# Kubernetes: в поде с теми же ConfigMap и Secret
+kubectl -n aifolio exec deploy/aifolio -- /usr/local/bin/aifolio storage verify
+```
+
+Копия — это база и тела из одного момента: `pg_dump` (или файл SQLite) плюс каталог тел, таблица `blobs` в дампе PostgreSQL или синхронизация S3-бакета; секреты копируются отдельно. Порядок действий для всех трёх пресетов хранения, остановка записи, восстановление и проверка на compose-стенде — в [runbook](docs/runbook-backup.md).
 
 ## Основные переменные
 
