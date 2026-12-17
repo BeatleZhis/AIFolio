@@ -27,6 +27,16 @@ repo=${ARGOCD_APP_REPO:-git@gitlab.com:zhis1/homelab/argocd-apps/aifolio.git}
 work=${ARGOCD_APP_DIR:-"${TMPDIR:-/tmp}/aifolio/argocd-app"}
 root=$(cd "$(dirname "$0")/../.." && pwd)
 
+# image_exists asks the registry for a manifest: <repository> <tag>.
+image_exists() {
+	local repo=$1 tag=$2 token
+	token=$(curl -fsSL "https://ghcr.io/token?scope=repository:${repo}:pull" 2>/dev/null | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+	[ -n "$token" ] || return 1
+	curl -fsSI -H "Authorization: Bearer $token" \
+		-H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json" \
+		"https://ghcr.io/v2/${repo}/manifests/${tag}" > /dev/null 2>&1
+}
+
 # Helm writes caches under the home directory by default; keep them beside the
 # clone, so the script also runs where the home directory is read-only.
 helm_home=${TMPDIR:-/tmp}/aifolio/helm
@@ -36,10 +46,22 @@ export HELM_CACHE_HOME="$helm_home/cache" HELM_CONFIG_HOME="$helm_home/config" H
 git -C "$root" rev-parse -q --verify "refs/tags/$tag" > /dev/null || { echo "no tag $tag in $root" >&2; exit 1; }
 # The registry is public; a failed anonymous pull means the release is not
 # published yet, or the package was made private again.
-if ! helm show chart oci://ghcr.io/beatlezhis/aifolio-chart --version "$version" > /dev/null 2>&1; then
+chart=$(helm show chart oci://ghcr.io/beatlezhis/aifolio-chart --version "$version" 2>/dev/null) || {
 	echo "the chart oci://ghcr.io/beatlezhis/aifolio-chart:$version is not published for anonymous pull" >&2
 	exit 1
-fi
+}
+# The images the chart installs are tagged with its appVersion (not the tag:
+# a chart-only release keeps the previous images). Syncing before they are
+# published pulls the one pod into ImagePullBackOff, and single mode has no
+# second pod: the site is down until they appear. That happened once.
+app=$(sed -n 's/^appVersion: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' <<<"$chart")
+[ -n "$app" ] || { echo "no appVersion in the chart:" >&2; printf '%s\n' "$chart" >&2; exit 1; }
+for image in aifolio aifolio-renderer; do
+	if ! image_exists "beatlezhis/$image" "$app"; then
+		echo "ghcr.io/beatlezhis/$image:$app is not published yet (the images workflow may still be running or have failed); not syncing" >&2
+		exit 1
+	fi
+done
 
 if [ -d "$work/.git" ]; then
 	git -C "$work" fetch -q origin

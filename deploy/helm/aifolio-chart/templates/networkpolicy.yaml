@@ -52,6 +52,16 @@ spec:
         - protocol: TCP
           port: {{ $port }}
     {{- end }}
+    {{- /* Prometheus and friends scrape /metrics on the service port. */ -}}
+    {{- range $ns := ($np.metricsNamespaces | default list) }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $ns | quote }}
+      ports:
+        - protocol: TCP
+          port: {{ $port }}
+    {{- end }}
     {{- with $np.extraIngress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}

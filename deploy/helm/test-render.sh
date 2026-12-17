@@ -93,7 +93,7 @@ counts "single" "$out" Deployment:1 PersistentVolumeClaim:1 Service:1 ConfigMap:
 for kind in ExternalSecret Cluster Role RoleBinding ServiceAccount Ingress HTTPRoute Gateway PodDisruptionBudget ServiceMonitor; do
   refuse "single" "$out" "kind: $kind"
 done
-expect "single" "$out" "image: ghcr.io/beatlezhis/aifolio-renderer:0.1.25"
+expect "single" "$out" "image: ghcr.io/beatlezhis/aifolio-renderer:0.1.26"
 # The maintenance pass is configured from values in both modes.
 expect "single" "$out" 'AIFOLIO_RETENTION_INTERVAL: "1h"'
 expect "single" "$out" 'AIFOLIO_RETENTION_CLOSED_ARTIFACTS: "720h"'
@@ -101,7 +101,7 @@ expect "single" "$out" 'AIFOLIO_RETENTION_ORPHAN_GRACE: "1h"'
 rout=$(rendered -f examples/single.yaml --set retention.interval=0 --set retention.failedBuilds=0)
 expect "retention off" "$rout" 'AIFOLIO_RETENTION_INTERVAL: "0"'
 expect "retention off" "$rout" 'AIFOLIO_RETENTION_FAILED_BUILDS: "0"'
-refuse "single" "$out" "image: ghcr.io/beatlezhis/aifolio:0.1.25"      # the single pod needs Quarto
+refuse "single" "$out" "image: ghcr.io/beatlezhis/aifolio:0.1.26"      # the single pod needs Quarto
 expect "single" "$out" 'args: ["serve", "--worker"]'
 expect "single" "$out" 'command: ["/usr/local/bin/aifolio"]'       # skips the renderer image's network-cutting ENTRYPOINT
 expect "single" "$out" 'AIFOLIO_BUILD_EXECUTOR: "local"'
@@ -202,6 +202,11 @@ expect "one list of parents" "$reader" "- name: edge"
 out=$(rendered -f examples/single.yaml --set ingress.enabled=false --set "networkPolicy.gatewayNamespaces={a,b}")
 expect "gateway namespaces" "$out" 'kubernetes.io/metadata.name: "a"'
 expect "gateway namespaces" "$out" 'kubernetes.io/metadata.name: "b"'
+# Prometheus namespaces may scrape /metrics through the policy.
+rout=$(rendered -f examples/single.yaml --set ingress.enabled=false --set "networkPolicy.metricsNamespaces={monitoring}")
+expect "metrics namespaces" "$rout" 'kubernetes.io/metadata.name: "monitoring"'
+rout=$(rendered -f examples/single.yaml --set ingress.enabled=false)
+refuse "metrics namespaces" "$rout" 'kubernetes.io/metadata.name: "monitoring"'
 
 echo "== LDAP, as FreeIPA: no certificate check, chosen explicitly =="
 out=$(rendered -f examples/single.yaml --set 'auth.loginProviders={password,ldap}' --set 'secrets.externalSecret.keys={AIFOLIO_AUTH_SESSION_SECRET,AIFOLIO_LDAP_BIND_PASSWORD}' \
@@ -225,16 +230,28 @@ refuses "ldap bind without its password" "lacks AIFOLIO_LDAP_BIND_PASSWORD" -f e
 
 echo "== cluster full: PostgreSQL, ESO, Ingress, Gateway API =="
 out=$(rendered -f examples/cluster.yaml)
-counts "cluster" "$out" Deployment:2 Cluster:1 ExternalSecret:2 Ingress:2 HTTPRoute:2 Gateway:1 ServiceMonitor:1 \
-  NetworkPolicy:3 Role:1 RoleBinding:1 ServiceAccount:2 PodDisruptionBudget:1 Service:1
+counts "cluster" "$out" Deployment:2 Cluster:1 ExternalSecret:2 Ingress:2 HTTPRoute:2 Gateway:1 ServiceMonitor:2 \
+  NetworkPolicy:3 Role:1 RoleBinding:1 ServiceAccount:2 PodDisruptionBudget:1 Service:2
 refuse "cluster" "$out" "kind: PersistentVolumeClaim"
 refuse "cluster" "$out" "type: Recreate"                            # API pods roll; only the single pod has a volume to release
 expect "cluster" "$out" 'args: ["serve"]'
 refuse "cluster" "$out" "command:"                                    # the runtime image's ENTRYPOINT serves as is
 refuse "cluster" "$out" '"--worker"'
 expect "cluster" "$out" 'AIFOLIO_BUILD_EXECUTOR: "k8sjob"'
-expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_TRANSFER_IMAGE: "ghcr.io/beatlezhis/aifolio:0.1.25"'
-expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_RENDERER_IMAGE: "ghcr.io/beatlezhis/aifolio-renderer:0.1.25"'
+expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_TRANSFER_IMAGE: "ghcr.io/beatlezhis/aifolio:0.1.26"'
+expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_RENDERER_IMAGE: "ghcr.io/beatlezhis/aifolio-renderer:0.1.26"'
+# The worker exports its own /metrics: port, env, service and ServiceMonitor.
+expect "cluster" "$out" 'AIFOLIO_WORKER_LISTEN_ADDR: ":9090"'
+expect "cluster" "$out" "containerPort: 9090"
+expect "cluster" "$out" "name: aifolio-worker-metrics"
+rout=$(rendered -f examples/cluster.yaml --set serviceMonitor.enabled=true)
+count "cluster monitors" "$rout" 2 ServiceMonitor
+expect "cluster monitors" "$rout" "name: aifolio-worker"
+expect "cluster monitors" "$rout" "- port: metrics"
+rout=$(rendered -f examples/single.yaml --set serviceMonitor.enabled=true)
+count "single monitors" "$rout" 1 ServiceMonitor
+refuse "single monitors" "$rout" "component: worker"
+refuse "single monitors" "$rout" "AIFOLIO_WORKER_LISTEN_ADDR"
 expect "cluster" "$out" "http://aifolio-api.aifolio.svc:8080"
 expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_SERVICE_ACCOUNT: "aifolio-build"'
 expect "cluster" "$out" "name: aifolio-pg-app"                       # the DSN comes from the cluster's own secret

@@ -23,10 +23,14 @@ type Config struct {
 	PublicBaseURL string
 	// PublicHosts are hostnames that only serve the public reader. The first
 	// of them is where public document links point; see ReaderURL.
-	PublicHosts    []string
-	ListenAddr     string
-	LogLevel       string
-	TransferSecret string
+	PublicHosts []string
+	ListenAddr  string
+	// WorkerListenAddr is where the worker command serves /metrics: the
+	// renders a worker ends itself are counted in its memory, so its own
+	// exporter is the only way they reach Prometheus. Empty switches it off.
+	WorkerListenAddr string
+	LogLevel         string
+	TransferSecret   string
 
 	Meta      MetaConfig
 	Blob      BlobConfig
@@ -252,6 +256,7 @@ func Load() (*Config, error) {
 	c.PublicBaseURL = strings.TrimRight(str("PUBLIC_BASE_URL", ""), "/")
 	c.PublicHosts = list("PUBLIC_HOSTS")
 	c.ListenAddr = str("LISTEN_ADDR", ":8080")
+	c.WorkerListenAddr = str("WORKER_LISTEN_ADDR", ":9090")
 	c.LogLevel = str("LOG_LEVEL", "info")
 	c.TransferSecret = str("TRANSFER_SECRET", "")
 

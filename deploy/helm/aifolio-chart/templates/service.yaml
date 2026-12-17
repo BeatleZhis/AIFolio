@@ -20,6 +20,25 @@ spec:
       targetPort: http
       protocol: TCP
 {{- if eq (include "aifolio.mode" .) "cluster" }}
+---
+# The worker's /metrics: the renders it ends itself are counted in its memory.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "aifolio.fullname" . }}-worker-metrics
+  labels:
+    {{- include "aifolio.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "aifolio.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+  ports:
+    - name: metrics
+      port: {{ .Values.cluster.worker.metricsPort }}
+      targetPort: metrics
+      protocol: TCP
 {{- if .Values.cluster.podDisruptionBudget.create }}
 ---
 apiVersion: policy/v1

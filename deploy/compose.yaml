@@ -110,6 +110,10 @@ services:
     # BUILD_WRAPPER defaults to `offline`.
     entrypoint: ["/usr/local/bin/aifolio"]
     command: ["worker"]
+    # The worker exports its own /metrics (the renders it ends and, with the
+    # local executor, the results it accepts are counted in its memory).
+    ports:
+      - "${AIFOLIO_METRICS_PORT:-9090}:9090"
     environment:
       <<: *app-env
       AIFOLIO_BUILD_EXECUTOR: local

@@ -200,6 +200,8 @@ cluster:
 
   worker:
     replicas: 1
+    # The worker serves /metrics here: its own render outcomes live in its memory.
+    metricsPort: 9090
     podAnnotations: {}
     podLabels: {}
     resources:
@@ -281,6 +283,9 @@ securityContext:
     type: RuntimeDefault
 
 networkPolicy:
+  # Namespaces allowed to reach the API pod and scrape /metrics (the
+    # ServiceMonitor below finds it there); the Gateway namespaces come separately.
+  metricsNamespaces: []
   enabled: true
   # Namespace of the ingress controller allowed to reach the application.
   ingressNamespace: ingress-nginx

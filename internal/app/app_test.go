@@ -33,6 +33,7 @@ import (
 // fakeQuarto stands in for Quarto: it fails unless the service wrote its
 // configuration and echoes the document into the page.
 const fakeQuarto = "#!/bin/sh\n[ -f _quarto.yml ] || exit 3\n" +
+	"grep -q FAIL-RENDER index.qmd && exit 4\n" +
 	"{ printf '<!DOCTYPE html><html><head><title>index</title></head><body><main class=\"content\">'; cat index.qmd; printf '</main></body></html>'; } > index.html\n"
 
 type harness struct {
@@ -1384,4 +1385,74 @@ func TestMaintenancePassForgetsWhatRetentionAllows(t *testing.T) {
 	if rep, err = h.worker.Maintain(ctx); err != nil || rep.Claimed {
 		h.t.Fatalf("a second pass ran inside the period: %+v %v", rep, err)
 	}
+}
+
+// /metrics shows the service in numbers: the queue as the database counts it,
+// renders by outcome, published page sizes, and responses by surface and
+// status — a request without a token is a denial, a failing render a failure.
+func TestMetricsEndpoint(t *testing.T) {
+	h := newHarness(t)
+	metrics := func(wants ...string) {
+		h.t.Helper()
+		status, _, body := h.do("GET", "/metrics", "", nil, nil)
+		if status != http.StatusOK {
+			h.t.Fatalf("metrics: %d", status)
+		}
+		for _, want := range wants {
+			if !strings.Contains(body, want) {
+				h.t.Fatalf("metrics lack %q", want)
+			}
+		}
+	}
+	// No token: a denial on the MCP surface, counted by code.
+	if status, _, _ := h.do("POST", "/mcp", "", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, nil); status != http.StatusUnauthorized {
+		h.t.Fatalf("mcp without a token: %d", status)
+	}
+	metrics(`aifolio_http_responses_total{code="401",surface="mcp"} 1`)
+	// A publication queues a build: the gauges follow the database before the
+	// worker gets to it.
+	res, rpcErr := h.tool("publish_artifact", h.publishArgs("metrics", "# Метрики\n\nТекст.\n"))
+	if rpcErr != nil {
+		h.t.Fatal(rpcErr)
+	}
+	out := h.decode(res)
+	metrics("aifolio_builds_queued 1", "aifolio_builds_running 0")
+	if age := regexp.MustCompile(`aifolio_queue_oldest_queued_age_seconds ([0-9.]+)`).FindStringSubmatch(h.metricsBody()); age == nil || age[1] == "0" {
+		h.t.Fatalf("the oldest queued build has no age while one is queued")
+	}
+	if got := h.settle(out.Build.BuildID); got.Status != domain.BuildSucceeded {
+		h.t.Fatalf("build: %s (%s)", got.Status, got.Error)
+	}
+	metrics(
+		"aifolio_builds_queued 0",
+		"aifolio_builds_running 0",
+		"aifolio_queue_oldest_queued_age_seconds 0",
+		`aifolio_renders_total{outcome="succeeded"} 1`,
+		`aifolio_render_duration_seconds_count{outcome="succeeded"} 1`,
+		"aifolio_published_page_bytes_count 1",
+	)
+	// A render that fails is one failure, however many parties notice it.
+	res, rpcErr = h.tool("publish_artifact", h.publishArgs("metrics-fail", "# Сломается\n\nFAIL-RENDER\n"))
+	if rpcErr != nil {
+		h.t.Fatal(rpcErr)
+	}
+	out = h.decode(res)
+	if got := h.settle(out.Build.BuildID); got.Status != domain.BuildFailed {
+		h.t.Fatalf("the marker did not fail the render: %s (%s)", got.Status, got.Error)
+	}
+	metrics(`aifolio_renders_total{outcome="failed"} 1`)
+	// An html artifact publishes without a render: a page size, no render.
+	res, rpcErr = h.tool("publish_artifact", map[string]any{"format": "html", "idempotency_key": "metrics-html", "title": "Страница", "wait_seconds": 0,
+		"content": "<!DOCTYPE html><html><head><title>Страница</title></head><body><p>Текст</p></body></html>"})
+	if rpcErr != nil {
+		h.t.Fatal(rpcErr)
+	}
+	h.decode(res)
+	metrics("aifolio_published_page_bytes_count 2", `aifolio_renders_total{outcome="succeeded"} 1`)
+}
+
+func (h *harness) metricsBody() string {
+	h.t.Helper()
+	_, _, body := h.do("GET", "/metrics", "", nil, nil)
+	return body
 }
