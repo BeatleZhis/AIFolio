@@ -59,12 +59,13 @@ if(m&&m.addEventListener){m.addEventListener("change",function(e){if(!s)a(e.matc
 )
 
 // decorate gives a published page what the service adds when serving it: the
-// theme switch, and the artifact's title where the document left none. The
-// renderer emits a parsed document, so the first literal <head> and the last
-// </body> are the real ones; text nodes keep them escaped. Nothing in between
-// can be found that way — bundles inlined in <head> carry the strings "<body>"
-// and "</head>" — so the title and the heading are placed by the narrower
-// rules of withPageTitle.
+// theme switch, the favicon (unless the document brought its own icon link),
+// and the artifact's title where the document left none. The renderer emits a
+// parsed document, so the first literal <head> and the last </body> are the
+// real ones; text nodes keep them escaped. Nothing in between can be found
+// that way — bundles inlined in <head> carry the strings "<body>" and
+// "</head>" — so the title and the heading are placed by the narrower rules of
+// withPageTitle.
 func decorate(page []byte, title string, format domain.Format) []byte {
 	lower := lowerASCII(page)
 	head := strings.Index(lower, "<head")
@@ -77,14 +78,21 @@ func decorate(page []byte, title string, format domain.Format) []byte {
 		tail = len(page)
 	}
 	middle := withPageTitle(page[at:tail], lower[at:tail], title, format)
+	// The reader is sandboxed with img-src data:, so the icon travels inside the
+	// page; an icon the document already links is the author's and stays.
+	icon := ""
+	if !iconRegexp.MatchString(lower) {
+		icon = faviconLink
+	}
 	var out strings.Builder
-	out.Grow(len(page) + len(middle) + len(themeStyle) + len(themeScript) + len(themeButton) + 48)
+	out.Grow(len(page) + len(middle) + len(themeStyle) + len(themeScript) + len(themeButton) + len(icon) + 48)
 	out.Write(page[:at])
 	out.WriteString(`<style id="aifolio-theme">`)
 	out.WriteString(themeStyle)
 	out.WriteString("</style><script>")
 	out.WriteString(themeScript)
 	out.WriteString("</script>")
+	out.WriteString(icon)
 	out.Write(middle)
 	out.WriteString(themeButton)
 	out.Write(page[tail:])

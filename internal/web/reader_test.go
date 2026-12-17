@@ -19,7 +19,7 @@ func TestDecoratePutsThemeFirstAndLast(t *testing.T) {
 	if open != len("<!doctype html><html><head>") {
 		t.Fatalf("the style must open <head>, it starts at %d:\n%s", open, got[:min(len(got), 160)])
 	}
-	if !strings.HasPrefix(got[open:], "<style id=\"aifolio-theme\">"+themeStyle+"</style><script>"+themeScript+"</script><title>") {
+	if !strings.HasPrefix(got[open:], "<style id=\"aifolio-theme\">"+themeStyle+"</style><script>"+themeScript+"</script>"+faviconLink+"<title>") {
 		t.Fatal("the style and the script do not come first in <head>, before any paint")
 	}
 	if b := strings.Index(got, themeButton); b < 0 || b+len(themeButton) != strings.Index(got, "</body>") {
@@ -39,6 +39,47 @@ func TestDecorateWithoutHeadLeavesThePageAlone(t *testing.T) {
 	for _, page := range []string{"", "<p>no document</p>", "<html><body>headless</body></html>"} {
 		if got := string(decorate([]byte(page), "T", domain.FormatMarkdown)); got != page {
 			t.Fatalf("%q became %q", page, got)
+		}
+	}
+}
+
+// A published page without an icon of its own gets the service favicon inline:
+// the reader is sandboxed with img-src data:, so the icon cannot be fetched
+// from the host the document is served on. An author's icon stays.
+func TestReaderPageCarriesTheFavicon(t *testing.T) {
+	got := string(decorate([]byte(sample), "T", domain.FormatMarkdown))
+	if n := strings.Count(got, faviconLink); n != 1 {
+		t.Fatalf("the favicon is on the page %d times, want 1", n)
+	}
+	if !strings.Contains(faviconLink, `href="data:image/png;base64,`) {
+		t.Fatal("the favicon is not an inline PNG")
+	}
+	if i, j := strings.Index(got, faviconLink), strings.Index(got, "<title>t</title>"); i < 0 || j < 0 || i > j {
+		t.Fatalf("the favicon is not in <head> before the title:\n%s", got[:min(len(got), 400)])
+	}
+	page := "<html><head><link rel=\"icon\" href=\"data:image/gif;base64,R0lGODlhAQABAAAAACw=\"><title>t</title></head><body><p>x</p></body></html>"
+	if got := string(decorate([]byte(page), "T", domain.FormatMarkdown)); strings.Contains(got, faviconLink) || !strings.Contains(got, "data:image/gif") {
+		t.Fatalf("the author's icon was replaced:\n%s", got)
+	}
+	for _, link := range []string{"<link rel='shortcut icon' href='/i.ico'>", "<link rel=apple-touch-icon href='/a.png'>", "<LINK REL=\"ICON\" HREF=\"/i.ico\">"} {
+		page := "<html><head>" + link + "</head><body><p>x</p></body></html>"
+		if got := string(decorate([]byte(page), "T", domain.FormatMarkdown)); strings.Contains(got, faviconLink) {
+			t.Fatalf("an icon link (%s) was not recognized", link)
+		}
+	}
+}
+
+// The shared layout links the embedded icons and puts the brand mark in the
+// header, so every page of the service (login, dashboard, errors) has them.
+func TestLayoutCarriesTheBrandIcons(t *testing.T) {
+	for _, want := range []string{
+		`<link rel="icon" type="image/svg+xml" href="/favicon.svg">`,
+		`<link rel="icon" href="/favicon.ico" sizes="any">`,
+		`<link rel="apple-touch-icon" href="/apple-touch-icon.png">`,
+		`<img class="brand-mark" src="/favicon.svg" alt="" width="22" height="22">`,
+	} {
+		if !strings.Contains(layout, want) {
+			t.Fatalf("the layout lacks %s", want)
 		}
 	}
 }
@@ -69,7 +110,7 @@ func TestPageTitleReplacesThePlaceholder(t *testing.T) {
 func TestPageTitleIsWrittenWhenTheDocumentHasNone(t *testing.T) {
 	page := "<html><head><style>x</style></head><body><p>No title at all</p></body></html>"
 	got := string(decorate([]byte(page), "Заметка", domain.FormatMarkdown))
-	want := "</script><title>Заметка</title><meta property=\"og:title\" content=\"Заметка\"><style>x</style>"
+	want := "</script>" + faviconLink + "<title>Заметка</title><meta property=\"og:title\" content=\"Заметка\"><style>x</style>"
 	if !strings.Contains(got, want) {
 		t.Fatalf("the title must open the document's <head>:\n%s", got[:min(len(got), 400)])
 	}
@@ -125,7 +166,7 @@ func TestPageTitleIgnoresTitlesInsideBundles(t *testing.T) {
 	filler := strings.Repeat("x", titleWindow+100)
 	page := "<html><head><style>" + filler + "</style><script>var s=\"<title>svg</title>\"</script></head><body><main><p>x</p></main></body></html>"
 	got := string(decorate([]byte(page), "Настоящий", domain.FormatMarkdown))
-	if !strings.Contains(got, "</script><title>Настоящий</title><meta property=\"og:title\" content=\"Настоящий\"><style>") {
+	if !strings.Contains(got, "</script>"+faviconLink+"<title>Настоящий</title><meta property=\"og:title\" content=\"Настоящий\"><style>") {
 		t.Fatalf("the title was not written ahead of the document's <head>:\n%s", got[:min(len(got), 300)])
 	}
 	// The bundle's own string is left alone, and the page has one page title.
@@ -162,6 +203,9 @@ func TestDashboardAdmitsExactlyItsOwnScript(t *testing.T) {
 	h := http.Header{}
 	(&Web{}).securityHeaders(h)
 	csp := h.Get("Content-Security-Policy")
+	if !strings.Contains(csp, "img-src 'self' data:") {
+		t.Fatalf("the dashboard CSP does not allow the brand icon: %s", csp)
+	}
 	if !strings.Contains(csp, "script-src '"+want+"'") || strings.Contains(csp, "unsafe-inline'; form-action") && strings.Contains(csp, "script-src 'unsafe-inline") {
 		t.Fatalf("the CSP does not pin the script to its hash: %s", csp)
 	}

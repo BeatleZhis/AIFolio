@@ -75,6 +75,10 @@ func (w *Web) Register(mux *http.ServeMux) {
 		mux.HandleFunc(method+" /d/{id}", w.canonical)
 		mux.HandleFunc(method+" /d/{id}/", w.reader)
 	}
+	// Brand icons: linked by the dashboard and served on the reader host too.
+	mux.HandleFunc("GET /favicon.svg", staticAsset(faviconSVG, "image/svg+xml"))
+	mux.HandleFunc("GET /favicon.ico", staticAsset(faviconICO, "image/x-icon"))
+	mux.HandleFunc("GET /apple-touch-icon.png", staticAsset(appleTouchIcon, "image/png"))
 	mux.HandleFunc("GET /", w.home)
 	mux.HandleFunc("GET /login", w.login)
 	if w.d.DevLoginEmail != "" {
@@ -291,7 +295,7 @@ func (w *Web) securityHeaders(h http.Header) {
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
-	h.Set("Content-Security-Policy", "default-src 'none'; script-src '"+dashboardScriptHash+"'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; script-src '"+dashboardScriptHash+"'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 }
 
 func (w *Web) home(res http.ResponseWriter, r *http.Request) {
