@@ -72,7 +72,8 @@ func newHarnessWith(t *testing.T, mutate func(*config.Config)) *harness {
 			MaxBytesPerUser: 64 << 20, MaxVersionsPerArtifact: 10, RetryAfter: 30 * time.Second},
 		Build: config.BuildConfig{Executor: "local", QuartoBin: bin, MaxRunning: 2, RenderTimeout: 30 * time.Second,
 			TotalDeadline: 5 * time.Minute, PollInterval: 20 * time.Millisecond, StagingTTL: time.Minute},
-		Auth: config.AuthConfig{SessionSecret: strings.Repeat("s", 32), SessionTTL: time.Hour},
+		Retention: config.RetentionConfig{Interval: time.Hour, FailedBuilds: 7 * 24 * time.Hour, ClosedArtifacts: 30 * 24 * time.Hour, OrphanGrace: time.Hour},
+		Auth:      config.AuthConfig{SessionSecret: strings.Repeat("s", 32), SessionTTL: time.Hour},
 	}
 	if mutate != nil {
 		mutate(cfg)
@@ -1267,5 +1268,120 @@ func TestFaviconAndBrand(t *testing.T) {
 	_, _, own := h.do("GET", "/d/"+out.Artifact.ArtifactID+"/", "", nil, nil)
 	if !strings.Contains(own, "image/gif") || strings.Contains(own, icon) {
 		t.Fatal("the author's own favicon was replaced by the service icon")
+	}
+}
+
+// The worker's maintenance pass forgets what retention allows and nothing
+// else: a failed build older than its window loses its body and error text
+// but keeps its row, a link closed past the restore window disappears with
+// its revision and its quota comes back, while everything younger and the
+// published revision stay whole. The dashboard says the window it enforces.
+func TestMaintenancePassForgetsWhatRetentionAllows(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	day := 24 * time.Hour
+	now := time.Now().UTC()
+	res, rpcErr := h.tool("publish_artifact", h.publishArgs("keep", "# Хранить\n\nТекст.\n"))
+	if rpcErr != nil {
+		h.t.Fatal(rpcErr)
+	}
+	out := h.decode(res)
+	if got := h.settle(out.Build.BuildID); got.Status != domain.BuildSucceeded {
+		h.t.Fatalf("build: %s (%s)", got.Status, got.Error)
+	}
+	kept := out.Artifact.ArtifactID
+	failed, closed, closedBuild := domain.NewID(), domain.NewID(), domain.NewID()
+	old := now.Add(-8 * day)
+	closedAt := now.Add(-31 * day)
+	if err := h.app.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
+		if err := q.InsertBuild(ctx, &domain.Build{ID: failed, ArtifactID: kept, Status: domain.BuildFailed, Error: "old failure",
+			FinishedAt: &old, CreatedAt: old, SourceInline: []byte("source"), SourceSize: 6, SHA256: "s", Idempotency: "test:old", RequestHash: "r"}); err != nil {
+			return err
+		}
+		if _, err := q.AddUserBytes(ctx, h.user.ID, 6, 0); err != nil {
+			return err
+		}
+		if err := q.InsertArtifact(ctx, &domain.Artifact{ID: closed, OwnerID: h.user.ID, ConnectionID: "test", Title: "Старое", Format: domain.FormatMarkdown,
+			Visibility: domain.VisibilityLink, Version: 2, PublishedBuildID: &closedBuild, CreatedAt: closedAt, UpdatedAt: closedAt, DeletedAt: &closedAt}); err != nil {
+			return err
+		}
+		if err := q.InsertBuild(ctx, &domain.Build{ID: closedBuild, ArtifactID: closed, Status: domain.BuildSucceeded, FinishedAt: &closedAt, CreatedAt: closedAt,
+			SourceInline: []byte("notes"), SourceSize: 5, SHA256: "s", Idempotency: "test:closed", RequestHash: "r"}); err != nil {
+			return err
+		}
+		_, err := q.AddUserBytes(ctx, h.user.ID, 5, 0)
+		return err
+	}); err != nil {
+		h.t.Fatal(err)
+	}
+	bytesUsed := func() int64 {
+		h.t.Helper()
+		var u *domain.User
+		if err := h.app.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
+			var err error
+			u, err = q.GetUser(ctx, h.user.ID)
+			return err
+		}); err != nil {
+			h.t.Fatal(err)
+		}
+		return u.BytesUsed
+	}
+	before := bytesUsed()
+	b := h.browser()
+	rec := httptest.NewRecorder()
+	h.app.Sessions.Start(rec, httptest.NewRequest("GET", "/", nil), h.user.ID)
+	b.Jar.SetCookies(u(h.server.URL), rec.Result().Cookies())
+	// The dashboard states the window the service enforces.
+	_, _, page := h.send(b, "GET", "/dashboard/artifacts/"+closed, nil)
+	if !strings.Contains(page, "в течение 30 дней") {
+		h.t.Fatal("the closed artifact page does not state the restore window")
+	}
+	if _, _, live := h.send(b, "GET", "/dashboard/artifacts/"+kept, nil); !strings.Contains(live, "Через 30 дней") {
+		h.t.Fatal("the delete confirmation does not state when the document is deleted for good")
+	}
+	// Past the window a restore is refused, and nothing has been deleted yet.
+	csrf := hiddenValue(page, "_csrf")
+	if status, _, _ := h.send(b, "POST", "/dashboard/artifacts/"+closed+"/restore", url.Values{"_csrf": {csrf}, "version": {"2"}}); status == http.StatusSeeOther {
+		h.t.Fatal("a link closed 31 days ago was restored")
+	}
+	if status, _, _ := h.send(b, "GET", "/dashboard/artifacts/"+closed, nil); status != http.StatusOK {
+		h.t.Fatalf("the closed artifact is gone before the pass: %d", status)
+	}
+	// The pass.
+	rep, err := h.worker.Maintain(ctx)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if !rep.Claimed || rep.BuildsCleared != 1 || rep.ArtifactsDeleted != 1 || rep.BytesReturned != 11 || len(rep.Problems) != 0 {
+		h.t.Fatalf("pass: %+v", rep)
+	}
+	if after := bytesUsed(); after != before-11 {
+		h.t.Fatalf("quota: before %d, after %d; want %d", before, after, before-11)
+	}
+	if err := h.app.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
+		row, err := q.GetBuild(ctx, failed)
+		if err != nil {
+			return err
+		}
+		if row.Status != domain.BuildFailed || row.Error != "" || row.SourceSize != 0 || row.SourceInline != nil {
+			h.t.Fatalf("the failed build must keep its row and lose its content: %+v", row)
+		}
+		if _, err := q.GetArtifact(ctx, closed); !domain.IsKind(err, domain.KindNotFound) {
+			h.t.Fatalf("the closed artifact is still there: %v", err)
+		}
+		return nil
+	}); err != nil {
+		h.t.Fatal(err)
+	}
+	if status, _, _ := h.send(b, "GET", "/dashboard/artifacts/"+closed, nil); status != http.StatusNotFound {
+		h.t.Fatalf("the closed artifact page: %d, want 404", status)
+	}
+	// The kept artifact and its page are whole.
+	if status, _, body := h.do("GET", "/d/"+kept+"/", "", nil, nil); status != http.StatusOK || !strings.Contains(body, "Хранить") {
+		h.t.Fatalf("the published page: %d", status)
+	}
+	// A second call inside the period does nothing.
+	if rep, err = h.worker.Maintain(ctx); err != nil || rep.Claimed {
+		h.t.Fatalf("a second pass ran inside the period: %+v %v", rep, err)
 	}
 }

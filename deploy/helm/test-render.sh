@@ -93,8 +93,15 @@ counts "single" "$out" Deployment:1 PersistentVolumeClaim:1 Service:1 ConfigMap:
 for kind in ExternalSecret Cluster Role RoleBinding ServiceAccount Ingress HTTPRoute Gateway PodDisruptionBudget ServiceMonitor; do
   refuse "single" "$out" "kind: $kind"
 done
-expect "single" "$out" "image: ghcr.io/beatlezhis/aifolio-renderer:0.1.23"
-refuse "single" "$out" "image: ghcr.io/beatlezhis/aifolio:0.1.23"      # the single pod needs Quarto
+expect "single" "$out" "image: ghcr.io/beatlezhis/aifolio-renderer:0.1.25"
+# The maintenance pass is configured from values in both modes.
+expect "single" "$out" 'AIFOLIO_RETENTION_INTERVAL: "1h"'
+expect "single" "$out" 'AIFOLIO_RETENTION_CLOSED_ARTIFACTS: "720h"'
+expect "single" "$out" 'AIFOLIO_RETENTION_ORPHAN_GRACE: "1h"'
+rout=$(rendered -f examples/single.yaml --set retention.interval=0 --set retention.failedBuilds=0)
+expect "retention off" "$rout" 'AIFOLIO_RETENTION_INTERVAL: "0"'
+expect "retention off" "$rout" 'AIFOLIO_RETENTION_FAILED_BUILDS: "0"'
+refuse "single" "$out" "image: ghcr.io/beatlezhis/aifolio:0.1.25"      # the single pod needs Quarto
 expect "single" "$out" 'args: ["serve", "--worker"]'
 expect "single" "$out" 'command: ["/usr/local/bin/aifolio"]'       # skips the renderer image's network-cutting ENTRYPOINT
 expect "single" "$out" 'AIFOLIO_BUILD_EXECUTOR: "local"'
@@ -226,8 +233,8 @@ expect "cluster" "$out" 'args: ["serve"]'
 refuse "cluster" "$out" "command:"                                    # the runtime image's ENTRYPOINT serves as is
 refuse "cluster" "$out" '"--worker"'
 expect "cluster" "$out" 'AIFOLIO_BUILD_EXECUTOR: "k8sjob"'
-expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_TRANSFER_IMAGE: "ghcr.io/beatlezhis/aifolio:0.1.23"'
-expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_RENDERER_IMAGE: "ghcr.io/beatlezhis/aifolio-renderer:0.1.23"'
+expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_TRANSFER_IMAGE: "ghcr.io/beatlezhis/aifolio:0.1.25"'
+expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_RENDERER_IMAGE: "ghcr.io/beatlezhis/aifolio-renderer:0.1.25"'
 expect "cluster" "$out" "http://aifolio-api.aifolio.svc:8080"
 expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_SERVICE_ACCOUNT: "aifolio-build"'
 expect "cluster" "$out" "name: aifolio-pg-app"                       # the DSN comes from the cluster's own secret
