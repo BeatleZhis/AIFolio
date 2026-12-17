@@ -182,6 +182,11 @@ refuse "two gateways" "$app" "edge-public"
 expect "two gateways" "$app" "- name: edge"
 expect "two gateways" "$reader" "name: edge-public"
 expect "two gateways" "$reader" "namespace: gateways-public"
+# The reader host also answers the brand icons a document tab asks for.
+expect "reader icons" "$reader" "value: /favicon.ico"
+expect "reader icons" "$reader" "value: /favicon.svg"
+expect "reader icons" "$reader" "value: /apple-touch-icon.png"
+refuse "reader icons" "$reader" "value: /dashboard"
 # Without a list of its own, the reader route follows the application's parents.
 out=$(rendered -f examples/single.yaml --set ingress.enabled=false)
 reader=$(awk "/^kind: HTTPRoute/{n++} n==2" <<<"$out")
