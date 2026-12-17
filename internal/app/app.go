@@ -200,7 +200,10 @@ func (a *App) Handler(ready func() error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if len(public) > 0 && public[hostname(r.Host)] {
 			p := r.URL.Path
-			if !strings.HasPrefix(p, "/d/") && p != "/healthz" && p != "/readyz" {
+			// A public host serves documents, the probes and the brand icons a
+			// document's tab asks for — nothing else of the dashboard.
+			if !strings.HasPrefix(p, "/d/") && p != "/healthz" && p != "/readyz" &&
+				p != "/favicon.ico" && p != "/favicon.svg" && p != "/apple-touch-icon.png" {
 				http.NotFound(w, r)
 				return
 			}

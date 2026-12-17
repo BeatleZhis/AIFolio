@@ -1181,3 +1181,91 @@ func TestPageCarriesTheArtifactTitle(t *testing.T) {
 		h.t.Fatalf("the author's html title was replaced:\n%s", page)
 	}
 }
+
+// The brand icon is embedded in the binary: it is served on the dashboard host
+// and on the public reader host, the layout links it, and published documents
+// carry it inline (their sandbox allows img-src data: only). An html artifact
+// with its own icon keeps it.
+func TestFaviconAndBrand(t *testing.T) {
+	h := newHarness(t)
+	for _, c := range []struct{ path, ctype, marker string }{
+		{"/favicon.svg", "image/svg+xml", "<svg"},
+		{"/favicon.ico", "image/x-icon", "\x00\x00\x01\x00"},
+		{"/apple-touch-icon.png", "image/png", "\x89PNG"},
+	} {
+		status, head, body := h.do("GET", c.path, "", nil, nil)
+		if status != http.StatusOK {
+			t.Fatalf("%s: %d", c.path, status)
+		}
+		if ct := head.Get("Content-Type"); ct != c.ctype {
+			t.Errorf("%s content type %q, want %q", c.path, ct, c.ctype)
+		}
+		if !strings.Contains(body, c.marker) {
+			t.Errorf("%s body is not the expected image", c.path)
+		}
+		if cc := head.Get("Cache-Control"); cc == "" {
+			t.Errorf("%s is served without a cache header", c.path)
+		}
+	}
+	// The login page uses the shared layout: icons and brand mark are there.
+	_, _, login := h.do("GET", "/login", "", nil, nil)
+	for _, want := range []string{
+		`href="/favicon.svg"`, `href="/favicon.ico"`, `href="/apple-touch-icon.png"`,
+		`class="brand-mark" src="/favicon.svg"`, `name="theme-color"`,
+	} {
+		if !strings.Contains(login, want) {
+			t.Fatalf("the login page lacks %s", want)
+		}
+	}
+	// The reader host serves the icons too, and nothing else of the dashboard.
+	readHost := func(p string) int {
+		req, err := http.NewRequest("GET", h.server.URL+p, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = "read.aifolio.test"
+		resp, err := h.server.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	for _, p := range []string{"/favicon.svg", "/favicon.ico", "/apple-touch-icon.png"} {
+		if got := readHost(p); got != http.StatusOK {
+			t.Errorf("reader host %s: %d, want 200", p, got)
+		}
+	}
+	for _, p := range []string{"/login", "/dashboard", "/"} {
+		if got := readHost(p); got != http.StatusNotFound {
+			t.Errorf("reader host %s: %d, want 404", p, got)
+		}
+	}
+	// A published page carries the icon inline, before its title.
+	res, rpcErr := h.tool("publish_artifact", h.publishArgs("favicon", "# Иконка\n\nТекст.\n"))
+	if rpcErr != nil {
+		h.t.Fatal(rpcErr)
+	}
+	out := h.decode(res)
+	if got := h.settle(out.Build.BuildID); got.Status != domain.BuildSucceeded {
+		h.t.Fatalf("build: %s (%s)", got.Status, got.Error)
+	}
+	_, _, doc := h.do("GET", "/d/"+out.Artifact.ArtifactID+"/", "", nil, nil)
+	icon := `<link rel="icon" type="image/png" href="data:image/png;base64,`
+	if n := strings.Count(doc, icon); n != 1 {
+		t.Fatalf("the published page carries the inline favicon %d times, want 1", n)
+	}
+	// An author's icon in an html artifact is not replaced.
+	res, rpcErr = h.tool("publish_artifact", map[string]any{
+		"format": "html", "idempotency_key": "favicon-own", "title": "Своя иконка", "wait_seconds": 0,
+		"content": `<!DOCTYPE html><html><head><link rel="icon" type="image/gif" href="data:image/gif;base64,R0lGODlhAQABAAAAACw="><title>Своя</title></head><body><p>Текст</p></body></html>`,
+	})
+	if rpcErr != nil {
+		h.t.Fatal(rpcErr)
+	}
+	out = h.decode(res)
+	_, _, own := h.do("GET", "/d/"+out.Artifact.ArtifactID+"/", "", nil, nil)
+	if !strings.Contains(own, "image/gif") || strings.Contains(own, icon) {
+		t.Fatal("the author's own favicon was replaced by the service icon")
+	}
+}
