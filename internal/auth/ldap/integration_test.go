@@ -150,7 +150,71 @@ func seedDirectory(ctx context.Context, t *testing.T, ctr testcontainers.Contain
 	add(itEditorsDN, map[string][]string{
 		"objectClass": {"groupOfNames"}, "cn": {"editors"}, "member": {itBobDN},
 	})
-	return nil
+	// The tuning must be in effect on the server the test will talk to: bob
+	// carries memberOf only when the overlay was live when the group was
+	// added, and an anonymous read only when the access rule applied. When
+	// either is missing the tuning went to an instance that is gone; apply it
+	// again to the one that answers now, and fail with evidence if it never
+	// takes.
+	deadline := time.Now().Add(60 * time.Second)
+	var lastErr error
+	for attempt := 0; ; attempt++ {
+		lastErr = anonymousSeesBob(ctx, addr)
+		if lastErr == nil {
+			return nil
+		} else if attempt%3 == 0 {
+			if terr := tuneDirectory(ctx, t, ctr); terr != nil {
+				t.Fatalf("tuning the directory again: %v", terr)
+			}
+		}
+		if time.Now().After(deadline) {
+			logs, _ := ctr.Logs(ctx)
+			tail := ""
+			if logs != nil {
+				if b, err := io.ReadAll(logs); err == nil && len(b) > 4000 {
+					tail = string(b[len(b)-4000:])
+				} else if err == nil {
+					tail = string(b)
+				}
+			}
+			return fmt.Errorf("the tuning never took effect on the server (%v); container log tail:\n%s", lastErr, tail)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+// anonymousSeesBob reads bob's memberOf as nobody: it fails while the access
+// rule or the memberOf overlay is not in effect.
+func anonymousSeesBob(ctx context.Context, addr string) error {
+	var d net.Dialer
+	nc, err := d.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return err
+	}
+	defer nc.Close()
+	conn := goldap.NewConn(nc, false)
+	conn.Start()
+	defer conn.Close()
+	conn.SetTimeout(opTimeout)
+	// No bind: LDAP's anonymous identity, as the service uses it.
+	req := goldap.NewSearchRequest(itBaseDN, goldap.ScopeWholeSubtree, goldap.NeverDerefAliases, 0, 10, false,
+		"(uid=bob)", []string{"memberOf"}, nil)
+	res, err := conn.Search(req)
+	if err != nil {
+		return err
+	}
+	for _, e := range res.Entries {
+		for _, v := range e.GetAttributeValues("memberOf") {
+			if strings.EqualFold(v, itEditorsDN) {
+				return nil
+			}
+		}
+	}
+	return errors.New("bob has no memberOf for the editors group")
 }
 
 // dialAdmin waits for the bootstrap LDIF to land, then binds as the admin.
