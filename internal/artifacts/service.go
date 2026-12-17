@@ -35,6 +35,36 @@ type Deps struct {
 	MaxUnpack     int64
 	MaxFiles      int
 	Now           func() time.Time
+	// Metrics hears about finished renders and published pages; nil is fine.
+	Metrics Observer
+}
+
+// Outcomes of a build as reported to an Observer; they are the values of the
+// outcome label.
+const (
+	OutcomeSucceeded = "succeeded"
+	OutcomeFailed    = "failed"
+	OutcomeCancelled = "cancelled"
+)
+
+// Observer is what the service reports about its work: a build's outcome and
+// duration, and the size of a page that became public. The metrics recorder
+// implements it; a nil Observer is replaced by a silent one.
+type Observer interface {
+	RenderDone(outcome string, took time.Duration)
+	Published(size int64)
+}
+
+type silentObserver struct{}
+
+func (silentObserver) RenderDone(string, time.Duration) {}
+func (silentObserver) Published(int64)                  {}
+
+func (d Deps) observer() Observer {
+	if d.Metrics == nil {
+		return silentObserver{}
+	}
+	return d.Metrics
 }
 
 type Service struct {
@@ -208,6 +238,7 @@ func (s *Service) Publish(ctx context.Context, in PublishInput) (*Published, err
 	out := &Published{}
 	external := false
 	var pruned []domain.Build
+	var published int64
 
 	err = s.d.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
 		prev, err := q.BuildByIdempotency(ctx, idem)
@@ -308,6 +339,7 @@ func (s *Service) Publish(ctx context.Context, in PublishInput) (*Published, err
 			if err := q.InsertBuild(ctx, b); err != nil {
 				return err
 			}
+			published = int64(len(normalized))
 			if _, err := q.PublishIfDesired(ctx, b.ID, b.HTMLSize, now); err != nil {
 				return err
 			}
@@ -341,6 +373,9 @@ func (s *Service) Publish(ctx context.Context, in PublishInput) (*Published, err
 		return nil, err
 	}
 	s.dropBodies(ctx, pruned)
+	if published > 0 {
+		s.d.observer().Published(published)
+	}
 	if !external {
 		return out, nil
 	}
@@ -920,12 +955,16 @@ func (s *Service) putResult(ctx context.Context, buildID, capability string, che
 	discard := func() { _ = s.d.Bodies.Delete(ctx, key) }
 	var info BuildInfo
 	var cleared []domain.Build
+	var took time.Duration
 	now := s.now()
 	err = s.d.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
 		meta, err := check(ctx, q, buildID, capability)
 		if err != nil {
 			discard()
 			return err
+		}
+		if meta.StartedAt != nil {
+			took = now.Sub(*meta.StartedAt)
 		}
 		a, err := q.GetArtifact(ctx, meta.ArtifactID)
 		if err != nil {
@@ -963,6 +1002,9 @@ func (s *Service) putResult(ctx context.Context, buildID, capability string, che
 		return BuildInfo{}, err
 	}
 	s.dropBodies(ctx, cleared)
+	// The render is over and the page is public: report both.
+	s.d.observer().RenderDone(OutcomeSucceeded, took)
+	s.d.observer().Published(int64(len(page)))
 	return info, nil
 }
 
@@ -973,13 +1015,27 @@ func (s *Service) PutError(ctx context.Context, buildID, capability, message str
 
 func (s *Service) putError(ctx context.Context, buildID, capability string, check transferCheck, message string) error {
 	now := s.now()
-	return s.d.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
+	var took time.Duration
+	err := s.d.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
 		meta, err := check(ctx, q, buildID, capability)
 		if err != nil {
 			return err
 		}
-		return q.SetBuildState(ctx, meta.ID, domain.BuildRunning, domain.BuildFailed, nil, &now, clip(message, 16000))
+		if err := q.SetBuildState(ctx, meta.ID, domain.BuildRunning, domain.BuildFailed, nil, &now, clip(message, 16000)); err != nil {
+			return err
+		}
+		if meta.StartedAt != nil {
+			took = now.Sub(*meta.StartedAt)
+		}
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	// Reported once the row has moved: a build the worker already failed is
+	// refused by the compare-and-set above and is not counted twice.
+	s.d.observer().RenderDone(OutcomeFailed, took)
+	return nil
 }
 
 // InProcessTransfer performs a build's transfers without leaving the worker,

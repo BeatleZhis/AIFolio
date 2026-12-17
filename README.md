@@ -152,7 +152,7 @@ docker build --target renderer -t aifolio-renderer:dev --build-arg VERSION="$(gi
 
 ```bash
 helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
-  --version 0.1.25 --namespace aifolio --create-namespace -f values.yaml
+  --version 0.1.26 --namespace aifolio --create-namespace -f values.yaml
 ```
 
 Топологию выбирает один переключатель `mode`, как `VMSingle` и `VMCluster` у Victoria Metrics. Остальное — производное от него: чарт отказывается рендерить настройки, которые режиму противоречат.
@@ -253,6 +253,20 @@ deploy/homelab/argocd-sync.sh vX.Y.Z --push   # подготовить, зако
 ### Kustomize
 
 `kubectl apply -k deploy/k8s` остаётся для быстрой проверки без чарта; набор эквивалентен чарту с включёнными кластером PostgreSQL, ExternalSecret и Ingress.
+
+## Метрики
+
+`GET /metrics` на хосте приложения отдаёт Prometheus-формат (без токена; в Kubernetes доступ ограничивает NetworkPolicy — `networkPolicy.metricsNamespaces`, а `serviceMonitor.enabled` создаёт ServiceMonitor для Prometheus Operator):
+
+| Метрика | Смысл |
+|---|---|
+| `aifolio_builds_queued`, `aifolio_builds_running` | длина очереди и число выполняющихся сборок — читаются из базы при каждом scrape, одинаковы на всех репликах |
+| `aifolio_queue_oldest_queued_age_seconds` | возраст старейшей сборки в очереди (0, если очередь пуста) |
+| `aifolio_renders_total{outcome}`, `aifolio_render_duration_seconds{outcome}` | число и длительность сборок по исходу: `succeeded`, `failed`, `cancelled` |
+| `aifolio_published_page_bytes` | размер опубликованных страниц (гистограмма) |
+| `aifolio_http_responses_total{surface,code}` | ответы по поверхности (`api`, `mcp`, `web`, `reader`, `other`) и коду: отказы доступа — `401`/`403`, внутренние ошибки — `5xx` |
+
+В метках только фиксированные словари: идентификаторы пользователей, артефактов, сборок и токенов в них не попадают. Примеры запросов: отказы доступа — `sum by (surface) (rate(aifolio_http_responses_total{code=~"401|403"}[5m]))`, доля неудачных рендеров — `sum(rate(aifolio_renders_total{outcome="failed"}[15m])) / sum(rate(aifolio_renders_total[15m]))`.
 
 ## Резервное копирование и проверка целостности
 

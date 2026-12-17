@@ -713,6 +713,20 @@ func (q *Q) ClaimMaintenance(ctx context.Context, now time.Time, every time.Dura
 	return n == 1, nil
 }
 
+// OldestBuildCreatedAt is when the oldest build of a status was created; nil
+// when there is none. Metrics read the queue's age from it.
+func (q *Q) OldestBuildCreatedAt(ctx context.Context, status domain.BuildStatus) (*time.Time, error) {
+	var created sql.NullInt64
+	if err := q.row(ctx, "SELECT MIN(created_at) FROM builds WHERE status = ?", status).Scan(&created); err != nil {
+		return nil, err
+	}
+	if !created.Valid {
+		return nil, nil
+	}
+	t := time.UnixMicro(created.Int64).UTC()
+	return &t, nil
+}
+
 func (q *Q) CountBuildsByStatus(ctx context.Context, status domain.BuildStatus) (int64, error) {
 	var n int64
 	err := q.row(ctx, "SELECT COUNT(*) FROM builds WHERE status = ?", status).Scan(&n)

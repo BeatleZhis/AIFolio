@@ -51,6 +51,10 @@ spec:
           args: ["worker"]
           {{- include "aifolio.env" . | nindent 10 }}
           {{- include "aifolio.envFrom" . | nindent 10 }}
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.cluster.worker.metricsPort }}
+              protocol: TCP
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           resources:

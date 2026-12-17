@@ -18,4 +18,26 @@ spec:
     - port: http
       path: /metrics
       interval: {{ .Values.serviceMonitor.interval | quote }}
+{{- if eq (include "aifolio.mode" .) "cluster" }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "aifolio.fullname" . }}-worker
+  labels:
+    {{- include "aifolio.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+  {{- with .Values.serviceMonitor.labels }}
+  {{- toYaml . | nindent 2 }}
+  {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "aifolio.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: worker
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: {{ .Values.serviceMonitor.interval | quote }}
+{{- end }}
 {{- end }}

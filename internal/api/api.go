@@ -31,6 +31,8 @@ type Deps struct {
 	// OAuthIssuer is the authorization server advertised to MCP clients; empty disables discovery.
 	OAuthIssuer string
 	OAuthScopes []string
+	// Metrics serves GET /metrics; nil falls back to the default registry.
+	Metrics http.Handler
 }
 
 type API struct{ d Deps }
@@ -56,7 +58,10 @@ func (a *API) Register(mux *http.ServeMux, ready func() error) {
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
-	mux.Handle("GET /metrics", promhttp.Handler())
+	if a.d.Metrics == nil {
+		a.d.Metrics = promhttp.Handler()
+	}
+	mux.Handle("GET /metrics", a.d.Metrics)
 	mux.HandleFunc("GET /.well-known/oauth-protected-resource", a.resourceMetadata)
 	mux.HandleFunc("GET /.well-known/oauth-protected-resource/mcp", a.resourceMetadata)
 

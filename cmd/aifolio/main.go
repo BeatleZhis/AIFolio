@@ -173,6 +173,23 @@ func runWorker(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// The worker ends some builds itself (cancellations, deadlines, lost
+	// renders) and, with the local executor, accepts the results too: those
+	// counters live here, so the worker serves /metrics on its own port.
+	if cfg.WorkerListenAddr != "" {
+		metrics := &http.Server{Addr: cfg.WorkerListenAddr, Handler: a.Metrics.Handler(), ReadHeaderTimeout: 10 * time.Second}
+		go func() {
+			slog.Info("metrics listening", "addr", cfg.WorkerListenAddr)
+			if err := metrics.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				slog.Error("metrics listener failed", "err", err)
+			}
+		}()
+		defer func() {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = metrics.Shutdown(shutdownCtx)
+		}()
+	}
 	return w.Run(ctx)
 }
 

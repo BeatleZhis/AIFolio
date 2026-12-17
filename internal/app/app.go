@@ -15,6 +15,7 @@ import (
 
 	"github.com/BeatleZhis/AIFolio/internal/domain"
 	"github.com/BeatleZhis/AIFolio/internal/maintenance"
+	"github.com/BeatleZhis/AIFolio/internal/metrics"
 
 	"github.com/BeatleZhis/AIFolio/internal/accounts"
 	"github.com/BeatleZhis/AIFolio/internal/api"
@@ -55,6 +56,10 @@ type App struct {
 	OAuthIssuer string
 	blobs       store.BlobStore
 	closers     []io.Closer
+	now         func() time.Time
+	// Metrics is the service's Prometheus recorder; it feeds GET /metrics and
+	// hears of finished renders and published pages.
+	Metrics *metrics.Recorder
 }
 
 // Open connects to storage, applies migrations and builds every component.
@@ -81,8 +86,13 @@ func Open(ctx context.Context, o Options) (*App, error) {
 		a.closers = append(a.closers, c)
 	}
 	bodies := &store.Bodies{Blobs: blobs, InlineMax: cfg.Blob.InlineMax}
+	a.now = o.Now
+	if a.now == nil {
+		a.now = time.Now
+	}
+	a.Metrics = metrics.New(a.queueState)
 	a.Svc = artifacts.New(artifacts.Deps{Store: st, Bodies: bodies, Limits: cfg.Limits, BaseURL: cfg.ReaderURL(),
-		TransferSecret: cfg.TransferSecret, TotalDeadline: cfg.Build.TotalDeadline, Now: o.Now})
+		TransferSecret: cfg.TransferSecret, TotalDeadline: cfg.Build.TotalDeadline, Now: o.Now, Metrics: a.Metrics})
 	a.Accounts = accounts.New(accounts.Deps{Store: st, AdminEmails: cfg.Auth.AdminEmails, AllowSignup: cfg.Auth.OIDC.AllowSignup, Now: o.Now})
 	a.Sessions = &auth.SessionManager{Store: st, Secure: strings.HasPrefix(cfg.PublicBaseURL, "https://"), TTL: cfg.Auth.SessionTTL}
 
@@ -187,7 +197,7 @@ func (a *App) Handler(ready func() error) http.Handler {
 	mux := http.NewServeMux()
 	mcp := mcpserver.New(mcpserver.Deps{Svc: a.Svc, Base: cfg.PublicBaseURL, Version: a.version,
 		MaxBody: cfg.Limits.MaxSourceBytes*2 + (1 << 20)})
-	api.New(api.Deps{Cfg: cfg, Svc: a.Svc, Verifiers: a.Verifiers, MCP: mcp, OAuthIssuer: a.OAuthIssuer, OAuthScopes: cfg.Auth.OIDC.Scopes}).Register(mux, ready)
+	api.New(api.Deps{Cfg: cfg, Svc: a.Svc, Verifiers: a.Verifiers, MCP: mcp, OAuthIssuer: a.OAuthIssuer, OAuthScopes: cfg.Auth.OIDC.Scopes, Metrics: a.Metrics.Handler()}).Register(mux, ready)
 	dashboard, err := web.New(web.Deps{Cfg: cfg, Svc: a.Svc, Accounts: a.Accounts, Sessions: a.Sessions, Providers: a.Providers, DevLoginEmail: cfg.Auth.DevLoginEmail, Onboard: a.onboard})
 	if err != nil {
 		panic(err)
@@ -198,6 +208,7 @@ func (a *App) Handler(ready func() error) http.Handler {
 	for _, h := range cfg.PublicHosts {
 		public[strings.ToLower(h)] = true
 	}
+	counted := a.Metrics.Middleware(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if len(public) > 0 && public[hostname(r.Host)] {
 			p := r.URL.Path
@@ -209,8 +220,34 @@ func (a *App) Handler(ready func() error) http.Handler {
 				return
 			}
 		}
-		mux.ServeHTTP(w, r)
+		counted.ServeHTTP(w, r)
 	})
+}
+
+// queueState reads the build queue for the metrics scrape: every replica
+// shows the same numbers because they come from the metadata store.
+func (a *App) queueState(ctx context.Context) (metrics.QueueState, error) {
+	var qs metrics.QueueState
+	err := a.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
+		queued, err := q.CountBuildsByStatus(ctx, domain.BuildQueued)
+		if err != nil {
+			return err
+		}
+		running, err := q.CountBuildsByStatus(ctx, domain.BuildRunning)
+		if err != nil {
+			return err
+		}
+		oldest, err := q.OldestBuildCreatedAt(ctx, domain.BuildQueued)
+		if err != nil {
+			return err
+		}
+		qs.Queued, qs.Running = float64(queued), float64(running)
+		if oldest != nil {
+			qs.OldestQueuedAge = max(0, a.now().Sub(*oldest).Seconds())
+		}
+		return nil
+	})
+	return qs, err
 }
 
 func hostname(host string) string {
@@ -252,8 +289,8 @@ func (a *App) Worker() (*worker.Worker, error) {
 		TotalDeadline: cfg.Build.TotalDeadline, StagingTTL: cfg.Build.StagingTTL,
 		// The janitor shares the worker's stores and clock; with Retention.Interval
 		// at 0 it is left out and nothing is ever forgotten.
-		Maintenance: a.Janitor(),
-		Log:         slog.Default().With("component", "worker")}), nil
+		Maintenance: a.Janitor(), Metrics: a.Metrics,
+		Log: slog.Default().With("component", "worker")}), nil
 }
 
 // Close releases storage.

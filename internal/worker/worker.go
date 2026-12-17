@@ -29,8 +29,11 @@ type Deps struct {
 	// worker. It runs at the first tick and then every Retention.Interval;
 	// the janitor itself lets only one replica run a period's pass.
 	Maintenance *maintenance.Janitor
-	Log         *slog.Logger
-	Now         func() time.Time
+	// Metrics hears of builds this worker ended itself (failed or cancelled);
+	// nil is fine. Successes are reported where the result is accepted.
+	Metrics artifacts.Observer
+	Log     *slog.Logger
+	Now     func() time.Time
 }
 
 type Worker struct {
@@ -152,12 +155,12 @@ func (w *Worker) Tick(ctx context.Context) error {
 			case a.DeletedAt != nil:
 				active--
 				w.forget(b.ID)
-				w.transition(ctx, q, b.ID, domain.BuildRunning, domain.BuildCancelled, "artifact was deleted")
+				w.observe(b, domain.BuildCancelled, w.transition(ctx, q, b.ID, domain.BuildRunning, domain.BuildCancelled, "artifact was deleted"))
 				continue
 			case b.StartedAt != nil && now.Sub(*b.StartedAt) > w.d.TotalDeadline:
 				active--
 				w.forget(b.ID)
-				w.transition(ctx, q, b.ID, domain.BuildRunning, domain.BuildFailed, "build exceeded the total deadline")
+				w.observe(b, domain.BuildFailed, w.transition(ctx, q, b.ID, domain.BuildRunning, domain.BuildFailed, "build exceeded the total deadline"))
 				continue
 			}
 			if h == nil {
@@ -169,7 +172,7 @@ func (w *Worker) Tick(ctx context.Context) error {
 				}
 				if h == nil {
 					active--
-					w.transition(ctx, q, b.ID, domain.BuildRunning, domain.BuildFailed, "worker lost the render (restart?)")
+					w.observe(b, domain.BuildFailed, w.transition(ctx, q, b.ID, domain.BuildRunning, domain.BuildFailed, "worker lost the render (restart?)"))
 					continue
 				}
 			}
@@ -188,7 +191,7 @@ func (w *Worker) Tick(ctx context.Context) error {
 				if msg == "" {
 					msg = "render finished without publishing a result"
 				}
-				w.transition(ctx, q, b.ID, domain.BuildRunning, domain.BuildFailed, msg)
+				w.observe(b, domain.BuildFailed, w.transition(ctx, q, b.ID, domain.BuildRunning, domain.BuildFailed, msg))
 			}
 		}
 
@@ -198,7 +201,7 @@ func (w *Worker) Tick(ctx context.Context) error {
 		}
 		for i := range staging {
 			if now.Sub(staging[i].CreatedAt) > w.d.StagingTTL {
-				w.transition(ctx, q, staging[i].ID, domain.BuildStaging, domain.BuildFailed, "source upload did not complete")
+				w.observe(&staging[i], domain.BuildFailed, w.transition(ctx, q, staging[i].ID, domain.BuildStaging, domain.BuildFailed, "source upload did not complete"))
 			}
 		}
 
@@ -217,7 +220,7 @@ func (w *Worker) Tick(ctx context.Context) error {
 				}
 				// A newer revision or a deletion makes this build pointless.
 				if a.DeletedAt != nil || a.DesiredBuildID == nil || *a.DesiredBuildID != b.ID {
-					w.transition(ctx, q, b.ID, domain.BuildQueued, domain.BuildCancelled, "artifact deleted or revision superseded before starting")
+					w.observe(b, domain.BuildCancelled, w.transition(ctx, q, b.ID, domain.BuildQueued, domain.BuildCancelled, "artifact deleted or revision superseded before starting"))
 					continue
 				}
 				if err := q.SetBuildState(ctx, b.ID, domain.BuildQueued, domain.BuildRunning, &now, nil, ""); err != nil {
@@ -256,21 +259,39 @@ func (w *Worker) Tick(ctx context.Context) error {
 	})
 }
 
-// transition records an outcome; a row that already moved on is left alone.
-func (w *Worker) transition(ctx context.Context, q *store.Q, id string, from, to domain.BuildStatus, msg string) {
+// transition records an outcome and reports whether the row moved; a row that
+// already moved on is left alone.
+func (w *Worker) transition(ctx context.Context, q *store.Q, id string, from, to domain.BuildStatus, msg string) bool {
 	w.d.Log.InfoContext(ctx, "build "+string(to), "build", id, "reason", clip(msg, 200))
 	err := q.SetBuildState(ctx, id, from, to, nil, ptr(w.now()), clip(msg, 200))
 	if err != nil && !errors.Is(err, store.ErrNotApplied) {
 		w.d.Log.WarnContext(ctx, "could not record build state", "build", id, "err", err)
 	}
+	return err == nil
+}
+
+// observe reports a build this worker ended, once its row has moved: a row
+// that another writer (the renderer's error report) already failed is not
+// counted twice. A build that never started has no duration.
+func (w *Worker) observe(b *domain.Build, to domain.BuildStatus, moved bool) {
+	if !moved || w.d.Metrics == nil || (to != domain.BuildFailed && to != domain.BuildCancelled) {
+		return
+	}
+	var took time.Duration
+	if b.StartedAt != nil {
+		took = w.now().Sub(*b.StartedAt)
+	}
+	w.d.Metrics.RenderDone(string(to), took)
 }
 
 func (w *Worker) fail(ctx context.Context, id, msg string) {
 	now := w.now()
+	moved := false
 	_ = w.d.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
-		_ = q.SetBuildState(ctx, id, domain.BuildRunning, domain.BuildFailed, nil, &now, clip(msg, 16000))
+		moved = q.SetBuildState(ctx, id, domain.BuildRunning, domain.BuildFailed, nil, &now, clip(msg, 16000)) == nil
 		return nil
 	})
+	w.observe(&domain.Build{ID: id, StartedAt: &now}, domain.BuildFailed, moved)
 }
 
 func ptr(t time.Time) *time.Time { return &t }
