@@ -12,6 +12,7 @@ import (
 	"github.com/BeatleZhis/AIFolio/internal/artifacts"
 	"github.com/BeatleZhis/AIFolio/internal/build"
 	"github.com/BeatleZhis/AIFolio/internal/domain"
+	"github.com/BeatleZhis/AIFolio/internal/maintenance"
 	"github.com/BeatleZhis/AIFolio/internal/store"
 )
 
@@ -24,8 +25,12 @@ type Deps struct {
 	TotalDeadline time.Duration
 	// StagingTTL bounds a build whose source upload never completed.
 	StagingTTL time.Duration
-	Log        *slog.Logger
-	Now        func() time.Time
+	// Maintenance is the storage janitor; nil means no pass runs from this
+	// worker. It runs at the first tick and then every Retention.Interval;
+	// the janitor itself lets only one replica run a period's pass.
+	Maintenance *maintenance.Janitor
+	Log         *slog.Logger
+	Now         func() time.Time
 }
 
 type Worker struct {
@@ -83,9 +88,16 @@ func (w *Worker) forget(id string) {
 // Run ticks until the context is cancelled.
 func (w *Worker) Run(ctx context.Context) error {
 	w.d.Log.InfoContext(ctx, "worker started", "executor", w.d.Executor.Name(), "max_running", w.d.MaxRunning)
+	var nextMaintenance time.Time
 	for {
 		if err := w.Tick(ctx); err != nil && ctx.Err() == nil {
 			w.d.Log.WarnContext(ctx, "tick failed", "err", err)
+		}
+		if w.d.Maintenance != nil && !w.now().Before(nextMaintenance) {
+			if _, err := w.d.Maintenance.Run(ctx); err != nil && ctx.Err() == nil {
+				w.d.Log.WarnContext(ctx, "maintenance pass failed", "err", err)
+			}
+			nextMaintenance = w.now().Add(w.d.Maintenance.Interval())
 		}
 		select {
 		case <-ctx.Done():
@@ -93,6 +105,14 @@ func (w *Worker) Run(ctx context.Context) error {
 		case <-time.After(w.d.PollInterval):
 		}
 	}
+}
+
+// Maintain runs the storage janitor once now, whatever the schedule.
+func (w *Worker) Maintain(ctx context.Context) (maintenance.Report, error) {
+	if w.d.Maintenance == nil {
+		return maintenance.Report{}, nil
+	}
+	return w.d.Maintenance.Run(ctx)
 }
 
 // Ready fails when the loop has not completed a tick within maxLag.

@@ -254,6 +254,16 @@ cluster:
     create: true
     minAvailable: 1
 
+# The worker's maintenance pass, in both modes: how often it runs and what it
+# may forget. Durations are Go durations. interval 0 switches the pass off;
+# failedBuilds 0 keeps failed and cancelled builds whole. A closed link can be
+# restored for closedArtifacts, then the artifact goes for good.
+retention:
+  interval: 1h
+  failedBuilds: 168h
+  closedArtifacts: 720h
+  orphanGrace: 1h
+
 podSecurityContext:
   runAsNonRoot: true
   runAsUser: 65532

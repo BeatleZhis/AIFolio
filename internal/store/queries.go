@@ -605,9 +605,112 @@ func (q *Q) BuildBodyRefs(ctx context.Context) ([]BuildBodyRef, error) {
 // ClearBuildBodies frees a revision's content and keeps the row as a
 // tombstone: it stays in history but can no longer be served or restored.
 func (q *Q) ClearBuildBodies(ctx context.Context, id string) error {
+	return q.ClearBuildBodiesTo(ctx, id, domain.BuildSucceeded, domain.BuildPruned)
+}
+
+// ClearBuildBodiesTo frees a build's content and error text and moves it from
+// one status to another, keeping the row. Only a row that still has something
+// to free is touched: ErrNotApplied means the row is gone, has moved on, or
+// another pass got there first — the caller must not return its quota twice.
+func (q *Q) ClearBuildBodiesTo(ctx context.Context, id string, from, to domain.BuildStatus) error {
 	return q.apply(ctx, "UPDATE builds SET status = ?, source_key = NULL, source_inline = NULL, source_size = 0, "+
-		"html_key = NULL, html_inline = NULL, html_size = 0, error = '' WHERE id = ? AND status = ?",
-		domain.BuildPruned, id, domain.BuildSucceeded)
+		"html_key = NULL, html_inline = NULL, html_size = 0, error = '' WHERE id = ? AND status = ? AND "+
+		"(source_key IS NOT NULL OR source_inline IS NOT NULL OR source_size > 0 OR html_key IS NOT NULL OR "+
+		"html_inline IS NOT NULL OR html_size > 0 OR error <> '')", to, id, from)
+}
+
+// ListFinishedBuildsBefore returns failed or cancelled builds that ended
+// before the given time and still hold something to free, oldest first. The
+// end time is the recorded finish, or the creation for a build that never
+// started.
+func (q *Q) ListFinishedBuildsBefore(ctx context.Context, before time.Time, limit int) ([]domain.Build, error) {
+	rows, err := q.query(ctx, "SELECT "+buildColsFull+" FROM builds WHERE status IN (?, ?) AND "+
+		"COALESCE(finished_at, created_at) < ? AND "+
+		"(source_key IS NOT NULL OR source_inline IS NOT NULL OR source_size > 0 OR html_key IS NOT NULL OR "+
+		"html_inline IS NOT NULL OR html_size > 0 OR error <> '') ORDER BY COALESCE(finished_at, created_at), id LIMIT ?",
+		domain.BuildFailed, domain.BuildCancelled, before.UnixMicro(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.Build
+	for rows.Next() {
+		b, err := scanBuild(rows, true)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *b)
+	}
+	return out, rows.Err()
+}
+
+// ListBuildsOf returns every build of the artifact with its bodies, whatever
+// its status: what a final deletion has to free.
+func (q *Q) ListBuildsOf(ctx context.Context, artifactID string) ([]domain.Build, error) {
+	rows, err := q.query(ctx, "SELECT "+buildColsFull+" FROM builds WHERE artifact_id = ? ORDER BY created_at, id", artifactID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.Build
+	for rows.Next() {
+		b, err := scanBuild(rows, true)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *b)
+	}
+	return out, rows.Err()
+}
+
+// ListClosedBefore returns artifacts whose link was closed before the given
+// time, oldest first: candidates for a final deletion.
+func (q *Q) ListClosedBefore(ctx context.Context, before time.Time, limit int) ([]domain.Artifact, error) {
+	rows, err := q.query(ctx, "SELECT "+artifactCols+" FROM artifacts WHERE deleted_at IS NOT NULL AND deleted_at < ? "+
+		"ORDER BY deleted_at, id LIMIT ?", before.UnixMicro(), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []domain.Artifact
+	for rows.Next() {
+		a, err := scanArtifact(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *a)
+	}
+	return out, rows.Err()
+}
+
+// DeleteArtifact removes an artifact that has been closed since before the
+// given time, together with its builds. The closed-since check is part of the
+// statement: ErrNotApplied means the artifact was restored, is younger than
+// that, or another pass deleted it — nothing changed.
+func (q *Q) DeleteArtifact(ctx context.Context, id string, closedBefore time.Time) error {
+	if err := q.apply(ctx, "DELETE FROM artifacts WHERE id = ? AND deleted_at IS NOT NULL AND deleted_at < ?",
+		id, closedBefore.UnixMicro()); err != nil {
+		return err
+	}
+	_, err := q.exec(ctx, "DELETE FROM builds WHERE artifact_id = ?", id)
+	return err
+}
+
+// ClaimMaintenance records a maintenance pass at now and reports whether this
+// caller may run it: the first caller in every period wins, so two worker
+// replicas run one pass between them, and a restart does not add a pass.
+func (q *Q) ClaimMaintenance(ctx context.Context, now time.Time, every time.Duration) (bool, error) {
+	res, err := q.exec(ctx, "INSERT INTO heartbeats (name, ts) VALUES (?, ?) "+
+		"ON CONFLICT(name) DO UPDATE SET ts = excluded.ts WHERE heartbeats.ts <= ?",
+		"maintenance", now.UnixMicro(), now.Add(-every).UnixMicro())
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n == 1, nil
 }
 
 func (q *Q) CountBuildsByStatus(ctx context.Context, status domain.BuildStatus) (int64, error) {

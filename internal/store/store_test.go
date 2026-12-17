@@ -358,3 +358,105 @@ func TestUserPasswordLifecycle(t *testing.T) {
 		return nil
 	})
 }
+
+func TestMaintenanceQueries(t *testing.T) {
+	st, _ := openTest(t)
+	ctx := context.Background()
+	day := 24 * time.Hour
+	// The maintenance clock sits 40 days after the shared "now": rows are
+	// seeded relative to it so that "older than" is unambiguous.
+	at := now.Add(40 * day)
+	var open, old, young string
+	tx(t, st, func(ctx context.Context, q *Q) error {
+		if err := seedUser(q, ctx, "u"); err != nil {
+			return err
+		}
+		open, old, young = domain.NewID(), domain.NewID(), domain.NewID()
+		for _, a := range []*domain.Artifact{
+			{ID: open, OwnerID: "u", ConnectionID: "c", Format: domain.FormatMarkdown, Visibility: domain.VisibilityLink, Version: 1, CreatedAt: now, UpdatedAt: now},
+			{ID: old, OwnerID: "u", ConnectionID: "c", Format: domain.FormatMarkdown, Visibility: domain.VisibilityLink, Version: 1, CreatedAt: now, UpdatedAt: now, DeletedAt: ptrTime(at.Add(-31 * day))},
+			{ID: young, OwnerID: "u", ConnectionID: "c", Format: domain.FormatMarkdown, Visibility: domain.VisibilityLink, Version: 1, CreatedAt: now, UpdatedAt: now, DeletedAt: ptrTime(at.Add(-2 * day))},
+		} {
+			if err := q.InsertArtifact(ctx, a); err != nil {
+				return err
+			}
+		}
+		fin := func(d time.Duration) *time.Time { v := at.Add(-d); return &v }
+		builds := []*domain.Build{
+			// Failed long ago, with an error and a body: a candidate.
+			{ID: "f-old", ArtifactID: open, Status: domain.BuildFailed, Error: "boom", FinishedAt: fin(8 * day), CreatedAt: now, SourceInline: []byte("source"), SourceSize: 6, SHA256: "s", Idempotency: "i1", RequestHash: "r"},
+			// Failed recently: keep.
+			{ID: "f-new", ArtifactID: open, Status: domain.BuildFailed, Error: "boom", FinishedAt: fin(2 * day), CreatedAt: now, SourceInline: []byte("source"), SourceSize: 6, SHA256: "s", Idempotency: "i2", RequestHash: "r"},
+			// Cancelled before it started: its age counts from the creation.
+			{ID: "c-old", ArtifactID: open, Status: domain.BuildCancelled, CreatedAt: at.Add(-10 * day), SourceKey: "documents/x/source.qmd", SourceSize: 12, SHA256: "s", Idempotency: "i3", RequestHash: "r"},
+			// A successful revision is not the maintenance pass's business.
+			{ID: "ok", ArtifactID: open, Status: domain.BuildSucceeded, FinishedAt: fin(40 * day), CreatedAt: now, SourceInline: []byte("source"), SourceSize: 6, SHA256: "s", Idempotency: "i4", RequestHash: "r"},
+			{ID: "d-build", ArtifactID: old, Status: domain.BuildSucceeded, CreatedAt: now, SourceKey: "documents/y/source.qmd", SourceSize: 7, SHA256: "s", Idempotency: "i5", RequestHash: "r"},
+			{ID: "y-build", ArtifactID: young, Status: domain.BuildSucceeded, CreatedAt: now, SourceInline: []byte("source"), SourceSize: 6, SHA256: "s", Idempotency: "i6", RequestHash: "r"},
+		}
+		for _, b := range builds {
+			if err := q.InsertBuild(ctx, b); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	tx(t, st, func(ctx context.Context, q *Q) error {
+		rows, err := q.ListFinishedBuildsBefore(ctx, at.Add(-7*day), 100)
+		if err != nil || len(rows) != 2 {
+			t.Fatalf("finished before: %v %+v", err, rows)
+		}
+		// Oldest first: the cancelled build never started, so its creation is its end.
+		if rows[0].ID != "c-old" || rows[1].ID != "f-old" {
+			t.Fatalf("order: %+v", rows)
+		}
+		if err := q.ClearBuildBodiesTo(ctx, "f-old", domain.BuildFailed, domain.BuildFailed); err != nil {
+			return err
+		}
+		// Freed once: the second attempt is refused, so no quota is returned twice.
+		if err := q.ClearBuildBodiesTo(ctx, "f-old", domain.BuildFailed, domain.BuildFailed); !errors.Is(err, ErrNotApplied) {
+			t.Fatalf("second clear must not apply: %v", err)
+		}
+		// The wrong "from" status is refused too.
+		if err := q.ClearBuildBodiesTo(ctx, "f-new", domain.BuildSucceeded, domain.BuildPruned); !errors.Is(err, ErrNotApplied) {
+			t.Fatalf("a failed build is not a revision: %v", err)
+		}
+		b, err := q.GetBuild(ctx, "f-old")
+		if err != nil || b.Status != domain.BuildFailed || b.Error != "" || b.SourceSize != 0 || b.SourceInline != nil {
+			t.Fatalf("cleared failed build: %v %+v", err, b)
+		}
+		if rows, err = q.ListFinishedBuildsBefore(ctx, at.Add(-7*day), 100); err != nil || len(rows) != 1 || rows[0].ID != "c-old" {
+			t.Fatalf("a cleared build is not a candidate again: %v %+v", err, rows)
+		}
+		// A closed link younger than the window is kept; an older one goes, builds included.
+		if err := q.DeleteArtifact(ctx, young, at.Add(-30*day)); !errors.Is(err, ErrNotApplied) {
+			t.Fatalf("a young closed link must not be deleted: %v", err)
+		}
+		if err := q.DeleteArtifact(ctx, old, at.Add(-30*day)); err != nil {
+			return err
+		}
+		if _, err := q.GetArtifact(ctx, old); !domain.IsKind(err, domain.KindNotFound) {
+			t.Fatalf("the old closed artifact is still there: %v", err)
+		}
+		if rows, err := q.ListBuildsOf(ctx, old); err != nil || len(rows) != 0 {
+			t.Fatalf("the builds of the deleted artifact survive: %v %+v", err, rows)
+		}
+		if err := q.DeleteArtifact(ctx, old, at.Add(-30*day)); !errors.Is(err, ErrNotApplied) {
+			t.Fatalf("deleting twice must not apply: %v", err)
+		}
+		// One pass per period: the first claim wins, the next one waits for the period.
+		if ok, err := q.ClaimMaintenance(ctx, at, time.Hour); err != nil || !ok {
+			t.Fatalf("first claim: %v %v", ok, err)
+		}
+		if ok, err := q.ClaimMaintenance(ctx, at.Add(time.Hour-time.Second), time.Hour); err != nil || ok {
+			t.Fatalf("claim inside the period: %v %v", ok, err)
+		}
+		if ok, err := q.ClaimMaintenance(ctx, at.Add(time.Hour), time.Hour); err != nil || !ok {
+			t.Fatalf("claim at the end of the period: %v %v", ok, err)
+		}
+		return nil
+	})
+	_ = ctx
+}
+
+func ptrTime(t time.Time) *time.Time { return &t }

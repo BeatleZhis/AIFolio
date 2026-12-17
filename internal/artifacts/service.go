@@ -411,23 +411,9 @@ func clip(s string, n int) string {
 
 // ---- retention ----
 
-// storedBytes is a build's share of its owner's quota: source plus result.
-// An html artifact stores one body that serves as both and was charged once.
-func storedBytes(b *domain.Build) int64 {
-	if b.SourceSize == 0 {
-		return b.HTMLSize
-	}
-	if b.HTMLSize == 0 {
-		return b.SourceSize
-	}
-	if b.SourceKey != "" && b.SourceKey == b.HTMLKey {
-		return b.SourceSize
-	}
-	if b.SourceKey == "" && b.HTMLKey == "" && bytes.Equal(b.SourceInline, b.HTMLInline) {
-		return b.SourceSize
-	}
-	return b.SourceSize + b.HTMLSize
-}
+// storedBytes is a build's share of its owner's quota; the rule lives on the
+// entity so the maintenance pass returns exactly what was charged.
+func storedBytes(b *domain.Build) int64 { return b.StoredBytes() }
 
 // pruneRevisions enforces the per-artifact revision limit once a revision has
 // been attached: the newest N keep their content, the published one always

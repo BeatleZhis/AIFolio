@@ -32,6 +32,11 @@
 {{- $rg := list -}}
 {{- range $g, $r := .Values.auth.ldap.roleGroups -}}{{ $rg = append $rg (printf "%s=%s" $g $r) -}}{{- end -}}
 {{- with $rg -}}{{ $_ := set $cfg "AIFOLIO_LDAP_ROLE_GROUPS" (join "," .) -}}{{- end -}}
+{{- $r := .Values.retention -}}
+{{- $_ := set $cfg "AIFOLIO_RETENTION_INTERVAL" ($r.interval | toString) -}}
+{{- $_ := set $cfg "AIFOLIO_RETENTION_FAILED_BUILDS" ($r.failedBuilds | toString) -}}
+{{- $_ := set $cfg "AIFOLIO_RETENTION_CLOSED_ARTIFACTS" ($r.closedArtifacts | toString) -}}
+{{- $_ := set $cfg "AIFOLIO_RETENTION_ORPHAN_GRACE" ($r.orphanGrace | toString) -}}
 {{- if $cluster -}}
 {{- /* The render Jobs are configured from the worker's own view of the release. */ -}}
 {{- $_ := set $cfg "AIFOLIO_META_DRIVER" "postgres" -}}

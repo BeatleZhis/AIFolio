@@ -18,7 +18,9 @@
 | Новая ревизия не собралась | предыдущая страница остаётся по ссылке |
 | Устаревшая сборка закончилась позже новой | отменяется, указатель не переключается |
 | В документе iframe, форма, внешний ресурс, `{python}`-ячейка | отклоняется до рендера |
-| Удаление | ссылка закрывается сразу, восстановление 30 дней |
+| Удаление | ссылка закрывается сразу; восстановление — `AIFOLIO_RETENTION_CLOSED_ARTIFACTS` (по умолчанию 30 дней), затем артефакт удаляется насовсем вместе с ревизиями и телами |
+| Неудачная или отменённая сборка старше `AIFOLIO_RETENTION_FAILED_BUILDS` (7 дней) | теряет тело и текст ошибки, строка в истории остаётся, квота возвращается |
+| Объект в хранилище без ссылок старше `AIFOLIO_RETENTION_ORPHAN_GRACE` (1 час) | подбирается проходом обслуживания воркера |
 | Ревизий больше `AIFOLIO_MAX_VERSIONS_PER_ARTIFACT` | старые освобождают место: тела удаляются, квота возвращается; публикуемая ревизия остаётся |
 
 Через MCP нет деструктивных инструментов (удаление, откат, отзыв доступа) — только в дашборде, куда комментарий агента не достанет.
@@ -150,7 +152,7 @@ docker build --target renderer -t aifolio-renderer:dev --build-arg VERSION="$(gi
 
 ```bash
 helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
-  --version 0.1.24 --namespace aifolio --create-namespace -f values.yaml
+  --version 0.1.25 --namespace aifolio --create-namespace -f values.yaml
 ```
 
 Топологию выбирает один переключатель `mode`, как `VMSingle` и `VMCluster` у Victoria Metrics. Остальное — производное от него: чарт отказывается рендерить настройки, которые режиму противоречат.
@@ -278,6 +280,10 @@ kubectl -n aifolio exec deploy/aifolio -- /usr/local/bin/aifolio storage verify
 | `AIFOLIO_MAX_ARTIFACTS_PER_USER` | 200 | квота |
 | `AIFOLIO_MAX_BYTES_PER_USER` | 512 MiB | квота |
 | `AIFOLIO_MAX_VERSIONS_PER_ARTIFACT` | 10 | сколько ревизий хранят содержимое (0 — без лимита) |
+| `AIFOLIO_RETENTION_INTERVAL` | 1h | период прохода обслуживания воркера (0 — выключен) |
+| `AIFOLIO_RETENTION_FAILED_BUILDS` | 168h | сколько хранить тело и текст ошибки неудачных сборок (0 — вечно) |
+| `AIFOLIO_RETENTION_CLOSED_ARTIFACTS` | 720h | окно восстановления закрытой ссылки, затем удаление насовсем |
+| `AIFOLIO_RETENTION_ORPHAN_GRACE` | 1h | сколько живёт объект без ссылок, прежде чем проход его удалит |
 
 Полный список — в `internal/config/config.go`; невалидная конфигурация останавливает запуск с перечнем ошибок.
 

@@ -28,11 +28,29 @@ type Config struct {
 	LogLevel       string
 	TransferSecret string
 
-	Meta   MetaConfig
-	Blob   BlobConfig
-	Limits domain.Limits
-	Build  BuildConfig
-	Auth   AuthConfig
+	Meta      MetaConfig
+	Blob      BlobConfig
+	Limits    domain.Limits
+	Build     BuildConfig
+	Retention RetentionConfig
+	Auth      AuthConfig
+}
+
+// RetentionConfig is the maintenance pass of the worker: how often it runs
+// and what it is allowed to forget.
+type RetentionConfig struct {
+	// Interval is the period between passes; 0 switches the pass off.
+	Interval time.Duration
+	// FailedBuilds is how long a failed or cancelled build keeps its source
+	// and error text; 0 keeps them forever.
+	FailedBuilds time.Duration
+	// ClosedArtifacts is how long a closed link can be restored before the
+	// artifact is deleted for good, with its builds and bodies.
+	ClosedArtifacts time.Duration
+	// OrphanGrace is how long an unreferenced object must exist before the
+	// pass deletes it: an upload in progress is unreferenced until its build
+	// row refers to it.
+	OrphanGrace time.Duration
 }
 
 type MetaConfig struct {
@@ -283,6 +301,12 @@ func Load() (*Config, error) {
 			TransferURL:      str("BUILD_TRANSFER_URL", ""),
 		},
 	}
+	c.Retention = RetentionConfig{
+		Interval:        p.duration("RETENTION_INTERVAL", time.Hour),
+		FailedBuilds:    p.duration("RETENTION_FAILED_BUILDS", 7*24*time.Hour),
+		ClosedArtifacts: p.duration("RETENTION_CLOSED_ARTIFACTS", 30*24*time.Hour),
+		OrphanGrace:     p.duration("RETENTION_ORPHAN_GRACE", time.Hour),
+	}
 	c.Auth = AuthConfig{
 		SessionSecret:          str("AUTH_SESSION_SECRET", ""),
 		DevLoginEmail:          str("DEV_LOGIN_EMAIL", ""),
@@ -359,6 +383,10 @@ func (c *Config) Validate(role string) error {
 		errs = append(errs, "AIFOLIO_BLOB_DRIVER must be disk, postgres or s3")
 	}
 	need(c.Blob.InlineMax >= 0, "AIFOLIO_BLOB_INLINE_MAX must not be negative")
+	need(c.Retention.Interval >= 0, "AIFOLIO_RETENTION_INTERVAL must not be negative")
+	need(c.Retention.FailedBuilds >= 0, "AIFOLIO_RETENTION_FAILED_BUILDS must not be negative")
+	need(c.Retention.ClosedArtifacts > 0, "AIFOLIO_RETENTION_CLOSED_ARTIFACTS must be positive")
+	need(c.Retention.OrphanGrace > 0, "AIFOLIO_RETENTION_ORPHAN_GRACE must be positive")
 	need(c.Build.MaxRunning > 0, "AIFOLIO_BUILD_MAX_RUNNING must be positive")
 	switch c.Build.Executor {
 	case "local", "k8sjob":

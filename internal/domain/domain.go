@@ -3,6 +3,7 @@
 package domain
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -259,6 +260,25 @@ type Build struct {
 	CreatedAt   time.Time
 	StartedAt   *time.Time
 	FinishedAt  *time.Time
+}
+
+// StoredBytes is the build's share of its owner's quota: source plus
+// result. An html artifact stores one body that serves as both and was
+// charged once.
+func (b *Build) StoredBytes() int64 {
+	if b.SourceSize == 0 {
+		return b.HTMLSize
+	}
+	if b.HTMLSize == 0 {
+		return b.SourceSize
+	}
+	if b.SourceKey != "" && b.SourceKey == b.HTMLKey {
+		return b.SourceSize
+	}
+	if b.SourceKey == "" && b.HTMLKey == "" && bytes.Equal(b.SourceInline, b.HTMLInline) {
+		return b.SourceSize
+	}
+	return b.SourceSize + b.HTMLSize
 }
 
 // Limits are the service quotas; config supplies the values.

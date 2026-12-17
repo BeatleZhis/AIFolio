@@ -24,6 +24,7 @@ func TestDevLogin(t *testing.T) {
 		Blob:          config.BlobConfig{Driver: "disk", DiskDir: filepath.Join(dir, "blobs"), InlineMax: 4096},
 		Limits:        domain.Limits{MaxSourceBytes: 1 << 20, MaxHTMLBytes: 1 << 20, MaxQueued: 5, MaxArtifactsPerUser: 5, MaxBytesPerUser: 8 << 20},
 		Build:         config.BuildConfig{Executor: "local", MaxRunning: 1, RenderTimeout: time.Minute, TotalDeadline: time.Minute, PollInterval: 10 * time.Millisecond, StagingTTL: time.Minute},
+		Retention:     config.RetentionConfig{Interval: time.Hour, FailedBuilds: 7 * 24 * time.Hour, ClosedArtifacts: 30 * 24 * time.Hour, OrphanGrace: time.Hour},
 		Auth:          config.AuthConfig{SessionSecret: strings.Repeat("s", 32), SessionTTL: time.Hour, DevLoginEmail: "dev@example.com"},
 	}
 	a, err := Open(context.Background(), Options{Cfg: cfg, Version: "test"})

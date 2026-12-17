@@ -172,6 +172,8 @@ type pageData struct {
 	ExpiresAt   string
 	Deleted     bool
 	Message     string
+	// RetainDays is how long a closed link can be restored (retention config).
+	RetainDays int
 }
 
 type connectionView struct {
@@ -195,7 +197,12 @@ func (w *Web) page(fill func(r *http.Request, p *auth.Principal, data *pageData)
 			http.Redirect(res, r, "/login", http.StatusSeeOther)
 			return
 		}
-		data := &pageData{User: user, CSRF: w.d.Sessions.EnsureCSRF(res, r), BaseURL: w.d.Cfg.PublicBaseURL}
+		retain := w.d.Cfg.Retention.ClosedArtifacts
+		if retain <= 0 {
+			retain = 30 * 24 * time.Hour
+		}
+		data := &pageData{User: user, CSRF: w.d.Sessions.EnsureCSRF(res, r), BaseURL: w.d.Cfg.PublicBaseURL,
+			RetainDays: int(retain / (24 * time.Hour))}
 		name, err := fill(r, principalOf(user), data)
 		if err != nil {
 			w.fail(res, r, err)
@@ -598,7 +605,7 @@ func (w *Web) delete(r *http.Request, p *auth.Principal) (string, error) {
 }
 
 func (w *Web) restore(r *http.Request, p *auth.Principal) (string, error) {
-	if _, err := w.d.Svc.Restore(r.Context(), p, r.PathValue("id"), parseInt64(r.PostFormValue("version")), 30*24*time.Hour); err != nil {
+	if _, err := w.d.Svc.Restore(r.Context(), p, r.PathValue("id"), parseInt64(r.PostFormValue("version")), w.d.Cfg.Retention.ClosedArtifacts); err != nil {
 		return "", err
 	}
 	return r.Header.Get("Referer"), nil

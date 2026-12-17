@@ -10,11 +10,12 @@ import (
 
 func devConfig(base string) *Config {
 	return &Config{PublicBaseURL: base,
-		Meta:   MetaConfig{Driver: "sqlite"},
-		Blob:   BlobConfig{Driver: "disk", InlineMax: 4096},
-		Limits: domain.Limits{MaxQueued: 5},
-		Build:  BuildConfig{Executor: "local", MaxRunning: 1, RenderTimeout: time.Minute, TotalDeadline: time.Minute},
-		Auth:   AuthConfig{SessionSecret: strings.Repeat("s", 32), DevLoginEmail: "dev@example.com"}}
+		Meta:      MetaConfig{Driver: "sqlite"},
+		Blob:      BlobConfig{Driver: "disk", InlineMax: 4096},
+		Retention: RetentionConfig{Interval: time.Hour, FailedBuilds: 7 * 24 * time.Hour, ClosedArtifacts: 30 * 24 * time.Hour, OrphanGrace: time.Hour},
+		Limits:    domain.Limits{MaxQueued: 5},
+		Build:     BuildConfig{Executor: "local", MaxRunning: 1, RenderTimeout: time.Minute, TotalDeadline: time.Minute},
+		Auth:      AuthConfig{SessionSecret: strings.Repeat("s", 32), DevLoginEmail: "dev@example.com"}}
 }
 
 // The dev login is a backdoor by design, so it must never leave loopback.
@@ -65,5 +66,34 @@ func TestPublicHostsMustBeBareHostnames(t *testing.T) {
 	c.PublicHosts = []string{"read.localhost:8099"}
 	if err := c.Validate("serve"); err != nil {
 		t.Fatalf("a host with a port is a hostname too: %v", err)
+	}
+}
+
+// The retention settings come from AIFOLIO_RETENTION_* with the documented
+// defaults; the window and the grace must be positive, the pass can be off.
+func TestRetentionSettings(t *testing.T) {
+	c := devConfig("http://localhost:8080")
+	c.Retention = RetentionConfig{}
+	if err := c.Validate("serve"); err == nil || !strings.Contains(err.Error(), "AIFOLIO_RETENTION_CLOSED_ARTIFACTS") || !strings.Contains(err.Error(), "AIFOLIO_RETENTION_ORPHAN_GRACE") {
+		t.Fatalf("a zero window and grace must be refused by name: %v", err)
+	}
+	c.Retention = RetentionConfig{Interval: 0, FailedBuilds: 0, ClosedArtifacts: time.Hour, OrphanGrace: time.Hour}
+	if err := c.Validate("serve"); err != nil {
+		t.Fatalf("a switched-off pass and unlimited failures are allowed: %v", err)
+	}
+	set := func(k, v string) {
+		t.Setenv(k, v)
+	}
+	set("AIFOLIO_RETENTION_INTERVAL", "30m")
+	set("AIFOLIO_RETENTION_FAILED_BUILDS", "0")
+	set("AIFOLIO_RETENTION_CLOSED_ARTIFACTS", "48h")
+	set("AIFOLIO_RETENTION_ORPHAN_GRACE", "10m")
+	got, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := RetentionConfig{Interval: 30 * time.Minute, FailedBuilds: 0, ClosedArtifacts: 48 * time.Hour, OrphanGrace: 10 * time.Minute}
+	if got.Retention != want {
+		t.Fatalf("retention: %+v, want %+v", got.Retention, want)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/BeatleZhis/AIFolio/internal/domain"
+	"github.com/BeatleZhis/AIFolio/internal/maintenance"
 
 	"github.com/BeatleZhis/AIFolio/internal/accounts"
 	"github.com/BeatleZhis/AIFolio/internal/api"
@@ -219,6 +220,15 @@ func hostname(host string) string {
 	return strings.ToLower(host)
 }
 
+// Janitor returns the storage maintenance pass, or nil when it is switched off.
+func (a *App) Janitor() *maintenance.Janitor {
+	if a.Cfg.Retention.Interval <= 0 {
+		return nil
+	}
+	return maintenance.New(maintenance.Deps{Store: a.Store, Bodies: a.blobs,
+		Retention: maintenance.Config(a.Cfg.Retention), Log: slog.Default().With("component", "maintenance")})
+}
+
 // Worker returns a worker using the configured executor.
 func (a *App) Worker() (*worker.Worker, error) {
 	cfg := a.Cfg
@@ -239,7 +249,11 @@ func (a *App) Worker() (*worker.Worker, error) {
 			VendorDir: cfg.Build.VendorDir, Wrapper: cfg.Build.Wrapper, Timeout: cfg.Build.RenderTimeout, MaxHTML: cfg.Limits.MaxHTMLBytes}}
 	}
 	return worker.New(worker.Deps{Svc: a.Svc, Store: a.Store, Executor: exec, MaxRunning: cfg.Build.MaxRunning, PollInterval: cfg.Build.PollInterval,
-		TotalDeadline: cfg.Build.TotalDeadline, StagingTTL: cfg.Build.StagingTTL, Log: slog.Default().With("component", "worker")}), nil
+		TotalDeadline: cfg.Build.TotalDeadline, StagingTTL: cfg.Build.StagingTTL,
+		// The janitor shares the worker's stores and clock; with Retention.Interval
+		// at 0 it is left out and nothing is ever forgotten.
+		Maintenance: a.Janitor(),
+		Log:         slog.Default().With("component", "worker")}), nil
 }
 
 // Close releases storage.
