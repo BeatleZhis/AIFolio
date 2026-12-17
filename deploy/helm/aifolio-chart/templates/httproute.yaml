@@ -31,8 +31,9 @@ spec:
 # The reader host may sit behind another Gateway than the application:
 # readerParentRefs names it; empty means the same Gateways as parentRefs.
 # HTTPRoute cannot strip request headers portably. On the reader host the
-# service itself answers nothing but the reader, and session cookies are
-# host-only, so a request that arrives with credentials learns nothing.
+# service itself answers nothing but the reader, the probes and the brand
+# icons; session cookies are host-only, so a request that arrives with
+# credentials learns nothing.
 apiVersion: {{ $apiVersion }}
 kind: HTTPRoute
 metadata:
@@ -57,6 +58,16 @@ spec:
         - path:
             type: Exact
             value: /healthz
+        # The brand icons a document tab or a bookmark asks the host for.
+        - path:
+            type: Exact
+            value: /favicon.ico
+        - path:
+            type: Exact
+            value: /favicon.svg
+        - path:
+            type: Exact
+            value: /apple-touch-icon.png
       {{- with $r.readerFilters }}
       filters:
         {{- toYaml . | nindent 8 }}
