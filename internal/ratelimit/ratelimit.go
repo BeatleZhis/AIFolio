@@ -9,10 +9,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/BeatleZhis/AIFolio/internal/auth"
@@ -56,6 +58,9 @@ type Limiter struct {
 	cfg     Config
 	trusted []*net.IPNet
 	now     func() time.Time
+	// Errors counts the requests that went through uncounted because the
+	// store refused the counter; the metrics show it, the log names the cause.
+	Errors atomic.Int64
 }
 
 // New parses the trusted proxies (CIDRs; a bare address is its /32) and
@@ -156,7 +161,10 @@ func (l *Limiter) Allow(ctx context.Context, scope, key string) error {
 	})
 	if err != nil {
 		// A counter that cannot be written must not become a blanket refusal:
-		// the request goes through, and the failure is in the log.
+		// the request goes through uncounted, and the failure is counted and
+		// logged — a limiter that silently stopped limiting is worse than none.
+		l.Errors.Add(1)
+		slog.WarnContext(ctx, "rate limit counter failed; request allowed uncounted", "scope", scope, "err", err)
 		return nil
 	}
 	if count <= limit {

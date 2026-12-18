@@ -94,7 +94,7 @@ func Open(ctx context.Context, o Options) (*App, error) {
 	if a.now == nil {
 		a.now = time.Now
 	}
-	a.Metrics = metrics.New(a.queueState, a.limiterClients)
+	a.Metrics = metrics.New(a.queueState, a.limiterClients, a.limiterErrors)
 	if !cfg.RateLimit.Disabled() {
 		a.Limiter, err = ratelimit.New(st, ratelimit.Config{Window: cfg.RateLimit.Window, Login: cfg.RateLimit.Login, MCP: cfg.RateLimit.MCP, API: cfg.RateLimit.API}, cfg.RateLimit.TrustedProxies, a.now)
 		if err != nil {
@@ -279,6 +279,14 @@ func (a *App) Janitor() *maintenance.Janitor {
 	}
 	return maintenance.New(maintenance.Deps{Store: a.Store, Bodies: a.blobs,
 		Retention: cfg, Log: slog.Default().With("component", "maintenance")})
+}
+
+// limiterErrors is how many requests the limiter could not count.
+func (a *App) limiterErrors() int64 {
+	if a.Limiter == nil {
+		return 0
+	}
+	return a.Limiter.Errors.Load()
 }
 
 // limiterClients is how many clients the rate limiter tracks, per scope: with

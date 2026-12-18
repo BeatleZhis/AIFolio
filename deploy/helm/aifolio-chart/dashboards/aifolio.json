@@ -739,7 +739,7 @@
     {
       "id": 10,
       "type": "timeseries",
-      "title": "Клиенты под лимитом",
+      "title": "Клиенты под лимитом и нек посчитанные запросы",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -750,7 +750,7 @@
         "x": 12,
         "y": 28
       },
-      "description": "Сколько разных клиентов счётчик лимитов видит по поверхностям (login, mcp, api). За прокси значение, не поднимающееся выше единицы, значит прокси не в AIFOLIO_TRUSTED_PROXIES и все клиенты делят один бюджет.",
+      "description": "По поверхностям (login, mcp, api): сколько разных клиентов видит счётчик — за прокси значение, не поднимающееся выше единицы, значит прокси не в AIFOLIO_TRUSTED_PROXIES и все делят один бюджет; и сколько запросов прошло без счёта из-за ошибки хранилища — пока это растёт, лимит не работает.",
       "fieldConfig": {
         "defaults": {
           "unit": "short",
@@ -800,6 +800,17 @@
           "editorMode": "code",
           "expr": "sum by (scope) (aifolio_ratelimit_clients)",
           "legendFormat": "{{scope}}",
+          "range": true
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "aifolio_ratelimit_errors_total",
+          "legendFormat": "просочились без счёта",
           "range": true
         }
       ]
