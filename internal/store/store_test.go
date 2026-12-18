@@ -498,3 +498,30 @@ func TestRateLimitCounters(t *testing.T) {
 		return nil
 	})
 }
+
+// A database born before the rate limiter has no rate_limits table; the
+// migration that adds it must create it there. One release put the table into
+// the first migration instead, so only fresh databases got it: the limiter on
+// an existing install counted nothing and logged "no such table".
+func TestMigrateAddsRateLimitsToAnOldDatabase(t *testing.T) {
+	st, _ := openTest(t)
+	ctx := context.Background()
+	tx(t, st, func(ctx context.Context, q *Q) error {
+		// What an install from before version 3 looks like: the table is
+		// missing, and the migration bookkeeping stops at 2.
+		if _, err := q.exec(ctx, "DROP TABLE rate_limits"); err != nil {
+			return err
+		}
+		_, err := q.exec(ctx, "DELETE FROM schema_migrations WHERE version >= 3")
+		return err
+	})
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tx(t, st, func(ctx context.Context, q *Q) error {
+		if n, err := q.HitRateLimit(ctx, "login", "ip:10.0.0.1", now); err != nil || n != 1 {
+			t.Fatalf("rate_limits after the upgrade: %v %d", err, n)
+		}
+		return nil
+	})
+}

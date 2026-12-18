@@ -86,6 +86,7 @@ func startOpenLDAP(ctx context.Context, t *testing.T) itServer {
 			continue
 		}
 		t.Cleanup(func() { _ = ctr.Terminate(context.Background()) })
+		waitForStableServer(ctx, t, ctr)
 		host, err := ctr.Host(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -109,6 +110,37 @@ func startOpenLDAP(ctx context.Context, t *testing.T) itServer {
 	}
 	t.Fatalf("no OpenLDAP image could be started: %v", errors.Join(errs...))
 	return itServer{}
+}
+
+// waitForStableServer waits until slapd has stopped restarting. The osixia
+// image first runs a bootstrap instance that writes the configuration and then
+// replaces it with the real one: tuning the bootstrap instance "succeeds" and
+// is lost with it, and the test then measures a directory that was never
+// tuned. The real server is the one whose process stays.
+func waitForStableServer(ctx context.Context, t *testing.T, ctr testcontainers.Container) {
+	t.Helper()
+	deadline := time.Now().Add(90 * time.Second)
+	same, last := 0, ""
+	for time.Now().Before(deadline) {
+		code, out, err := ctr.Exec(ctx, []string{"pidof", "slapd"})
+		if err == nil {
+			if b, err := io.ReadAll(out); err == nil {
+				pid := strings.TrimSpace(string(b))
+				if code == 0 && pid != "" && pid == last {
+					if same++; same >= 5 {
+						return
+					}
+				} else {
+					same, last = 0, pid
+				}
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
 }
 
 // seedDirectory creates OUs, users and groups over LDAP as the admin and
@@ -163,8 +195,11 @@ func seedDirectory(ctx context.Context, t *testing.T, ctr testcontainers.Contain
 		if lastErr == nil {
 			return nil
 		} else if attempt%3 == 0 {
+			// A re-tune may be refused (an entry that already exists, a server
+			// still replacing itself); the effect is what matters, and the
+			// deadline reports what was left.
 			if terr := tuneDirectory(ctx, t, ctr); terr != nil {
-				t.Fatalf("tuning the directory again: %v", terr)
+				lastErr = fmt.Errorf("%v (re-tune: %v)", lastErr, terr)
 			}
 		}
 		if time.Now().After(deadline) {
