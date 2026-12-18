@@ -3,16 +3,17 @@ title: Установить Helm в режиме cluster
 weight: 14
 ---
 
-API в нескольких репликах, отдельные воркеры и Job'ы рендера; метаданные в PostgreSQL, тела в S3 (или в Postgresе). Так ставят, когда простой недопустим или документов много.
+В режиме `cluster` API работает в нескольких репликах, а воркеры и Job'ы рендера запускаются отдельно. Метаданные лежат в PostgreSQL, тела — в S3 или в PostgreSQL. Выбирайте этот режим, когда простой недопустим или документов много.
 
-## Что нужно
+## Подготовить окружение
 
-- Kubernetes с правом создавать Job (чарт выдаёт воркеру Role) и RBAC для подов restricted Pod Security.
-- PostgreSQL: свой (DSN) или кластер CloudNativePG, который чарт создаст сам (`cluster.postgres.enabled`, по умолчанию).
-- S3-совместимое хранилище (MinIO, Ceph, облачное S3) и созданный бакет.
-- Шлюз с TLS для двух хостов, `helm` 3+.
+- Kubernetes с правом создавать Job: чарт выдаёт воркеру Role.
+- Поды чарта должны соответствовать профилю restricted Pod Security.
+- PostgreSQL: своя база с DSN или кластер CloudNativePG. Кластер чарт создаёт сам через `cluster.postgres.enabled` — этот параметр включён по умолчанию.
+- S3-совместимое хранилище — MinIO, Ceph или облачное S3 — с созданным бакетом.
+- Шлюз с TLS для двух хостов и `helm` 3+.
 
-## 1. Пространство и секрет
+## 1. Создать пространство и секреты
 
 ```bash
 kubectl create namespace aifolio
@@ -25,9 +26,9 @@ kubectl -n aifolio create secret generic aifolio-env \
 kubectl -n aifolio create secret generic aifolio-admin --from-literal=password="$(openssl rand -base64 18)"
 ```
 
-`AIFOLIO_TRANSFER_SECRET` подписывает capability-токены, по которым Job'ы рендера сдают результаты; без него чарт отказывается рендерить. Если PostgreSQL создаёт чарт (`cluster.postgres.enabled: true`), DSN не нужен — строка берётся из секрета кластера.
+`AIFOLIO_TRANSFER_SECRET` подписывает capability-токены, по которым Job'ы рендера сдают результаты. Без этого секрета чарт не устанавливается — `helm` завершается ошибкой. Если PostgreSQL создаёт чарт (`cluster.postgres.enabled: true`), DSN не нужен: строку подключения чарт берёт из секрета кластера.
 
-## 2. values.yaml
+## 2. Подготовить values.yaml
 
 ```yaml
 mode: cluster
@@ -60,16 +61,16 @@ httpRoute:
       sectionName: https
 ```
 
-Когда S3 нет, `cluster.storage.blobs: postgres` держит всё в одной базе. Секреты из хранилища (Vault и т. п.) собирает `secrets.externalSecret` — [Справочник чарта]({{< relref "/docs/reference/chart.md" >}}).
+Если S3 нет, задайте `cluster.storage.blobs: postgres` — тогда все данные лежат в одной базе. Секреты из хранилища вроде Vault собирает `secrets.externalSecret` — [Справочник чарта]({{< relref "/docs/reference/chart.md" >}}).
 
-## 3. Установить
+## 3. Установить чарт
 
 ```bash
 helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
   --version 0.1.30 --namespace aifolio -f values.yaml
 ```
 
-## 4. Проверить
+## 4. Проверить установку
 
 ```bash
 kubectl -n aifolio get pods                          # aifolio-api-… ×2, aifolio-worker-…, Running
@@ -78,12 +79,18 @@ curl -s https://aifolio.example.com/healthz          # {"status":"ok"}
 kubectl -n aifolio exec deploy/aifolio-api -- /usr/local/bin/aifolio storage verify   # result: ok
 ```
 
-1. Вход и токен — как в [single]({{< relref "/docs/quickstart/helm-single.md#4-проверить" >}}).
-2. Опубликуйте документ агентом: в `kubectl -n aifolio get jobs` появится Job `aifolio-build-…` с контейнерами `fetch`, `render`, `upload`; после `succeeded` ссылка откроется.
-3. Метрики: `/metrics` у подов API и на порту `9090` воркера; сбор — `serviceMonitor.enabled` или `vmServiceScrape.enabled` ([Справочник чарта]({{< relref "/docs/reference/chart.md" >}})).
+1. Войдите в дашборд и выпустите токен — как в режиме [single]({{< relref "/docs/quickstart/helm-single.md#4-проверить-установку" >}}).
+2. Опубликуйте документ агентом. В выводе `kubectl -n aifolio get jobs` появится Job `aifolio-build-…` с контейнерами `fetch`, `render` и `upload`. После статуса `succeeded` ссылка откроется.
+3. Проверьте метрики: поды API отдают `/metrics`, воркер — тот же путь на порту `9090`. Сбор метрик включается значением `serviceMonitor.enabled` или `vmServiceScrape.enabled` — [Справочник чарта]({{< relref "/docs/reference/chart.md" >}}).
 
-## Что проверить в своём кластере
+## Проверить свой кластер
 
-Job'ы рендера работают без сети и без токенов аккаунта; пространство с enforced restricted Pod Security; NetworkPolicy пропускает к API только поды Job'ов и шлюзы. Полный список проверок установки в кластере — [ROADMAP](https://github.com/BeatleZhis/AIFolio/blob/main/ROADMAP.md).
+В своём кластере проверьте:
 
-Чарт в этом режиме проверен рендером во всех сочетаниях и проверкой по схемам Kubernetes и CRD (`deploy/helm/test-render.sh`, `validate-schemas.sh`): [доказательства]({{< relref "/docs/dev/docs.md#проверка-команд" >}}). Живая установка в кластере с настоящими Job'ами — отдельная задача; сообщите, что у вас получилось.
+- Job'ы рендера работают без сети и без токенов аккаунта.
+- Пространство настроено с enforced restricted Pod Security.
+- NetworkPolicy пропускает к API только поды Job'ов и шлюзы.
+
+Полный список проверок установки в кластере — в [ROADMAP](https://github.com/BeatleZhis/AIFolio/blob/main/ROADMAP.md).
+
+Чарт в этом режиме проверен рендером во всех сочетаниях (`deploy/helm/test-render.sh`) и проверкой по схемам Kubernetes и CRD (`validate-schemas.sh`). Результаты — в [доказательствах]({{< relref "/docs/dev/docs.md#проверка-команд" >}}). Живая установка в кластере с настоящими Job'ами — отдельная задача. Сообщите, что у вас получилось.

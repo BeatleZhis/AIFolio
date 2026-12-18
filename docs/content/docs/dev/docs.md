@@ -3,51 +3,70 @@ title: Редактировать документацию
 weight: 52
 ---
 
-Этот сайт — [Hugo](https://gohugo.io) с темой [hugo-book](https://github.com/alex-shpak/hugo-book) (подключена как модуль Go, закреплена в `docs/go.mod`). Исходники — Markdown в `docs/content/docs/`; публикуется из CI на GitHub Pages при изменении `main`, для pull request — собирается с проверкой ссылок.
+Этот сайт собран на [Hugo](https://gohugo.io) с темой [hugo-book](https://github.com/alex-shpak/hugo-book). Тема подключена как модуль Go и закреплена в `docs/go.mod`. Исходники — Markdown в `docs/content/docs/`. При изменении `main` сайт публикуется из CI на GitHub Pages. Для pull request CI собирает сайт и проверяет ссылки.
 
 ## Как писать
 
-- У каждого факта один дом: понятие — в [Основах]({{< relref "/docs/learn/_index.md" >}}), задача — в [Руководствах]({{< relref "/docs/guides/_index.md" >}}), команда или настройка — в [Справочнике]({{< relref "/docs/reference/_index.md" >}}). В другом месте ссылайтесь, с одной строкой пояснения при необходимости.
-- Быстрый старт заканчивается проверенным результатом и ничего не объясняет.
-- Ссылки между страницами — через `{{</* relref "/docs/…" */>}}`: Hugo проверяет цель при сборке.
-- Русский — основной язык; имена инструментов, настроек, полей и команд не переводятся.
+- У каждого факта один дом. Понятие описывается в [Основах]({{< relref "/docs/learn/_index.md" >}}), задача — в [Руководствах]({{< relref "/docs/guides/_index.md" >}}), команда или настройка — в [Справочнике]({{< relref "/docs/reference/_index.md" >}}). В другом месте не пересказывайте, а ссылайтесь — при необходимости с одной строкой пояснения.
+- Быстрый старт заканчивается проверенным результатом. Он ничего не объясняет.
+- Ссылки между страницами делайте через `{{</* relref "/docs/…" */>}}`: Hugo проверяет цель при сборке.
+- Русский — основной язык. Имена инструментов, настроек, полей и команд не переводятся.
+
+### Стиль по ASD-STE100
+
+Страницы следуют упрощённому техническому языку (ASD-STE100) в мягкой адаптации к русскому: жёсткие правила — про структуру и термины, мягкие — про длину и связки. Чек-лист перед коммитом:
+
+1. Одно предложение — одна мысль. Ориентир по длине — до 25 слов; длиннее — только без скобок и без вложенных придаточных.
+2. Один шаг — одно действие. Условие стоит перед действием: «Если X, сделайте Y».
+3. Процедуры — в императиве («Установите», «Проверьте»). Описания — в настоящем времени. Страдательный залог допустим, когда действующее лицо не важно.
+4. Один термин — одно значение, без синонимов: артефакт (сущность в сервисе), документ (то, что приносит пользователь), сборка, рендер, воркер, ссылка (не «URL» и не «линк»), ревизия, токен, подключение, чарт, под.
+5. Предпочитайте глагол цепочке отглагольных существительных: «установите», а не «выполните процесс установки».
+6. Местоимение — только когда оно однозначно. Иначе повторите термин.
+7. Запрещены «и/или», «и т.д.», «и т.п.» и косая черта между альтернативами. Скобки — для коротких пояснений (код-имя, значение), не для условий и предупреждений.
+8. Нумерованный список — только последовательность шагов, маркеры — перечисление без порядка. Пункты одного списка начинаются одинаково.
+9. Заголовок процедуры — глагол и объект («Проверить подключение»), заголовок понятия — термин («Сборка»).
+10. Предупреждение стоит перед шагом, к которому относится, и содержит условие и действие — один блок `> [!WARNING]`.
+11. Тире, точки с запятой и связки («поэтому», «например», «однако») допустимы — по одной связке на предложение, одно вводное слово на предложение.
+12. Числа — цифрами; имена, версии, команды и ключи — в коде.
 
 ## Справочник генерируется
 
-Страницы `reference/mcp.md`, `config.md`, `cli.md`, `chart.md` пишут тесты — из `tools/list` сервера, из `internal/config/config.go`, из `cmd/aifolio/main.go` и из `values.yaml`. После изменения источника:
+Страницы `reference/mcp.md`, `config.md`, `cli.md`, `chart.md` пишут тесты. Источники — `tools/list` сервера, `internal/config/config.go`, `cmd/aifolio/main.go` и `values.yaml`. После изменения источника выполните:
 
 ```bash
 AIFOLIO_DOCS_UPDATE=1 go test ./internal/app/ ./internal/config/ ./cmd/aifolio/ ./internal/docsref/ -run Reference
 ```
 
-и закоммитьте страницы. Без флага те же тесты падают, если страница отличается от кода, — поэтому CI ловит забытый генератор. Смысл настроек (`config.md`) лежит в таблице описаний в `internal/config/docs_test.go`: тест требует строку на каждую настройку и отказывает лишней.
+Затем закоммитьте страницы. Без флага те же тесты падают, если страница отличается от кода, — так CI ловит забытый генератор. Смысл каждой настройки (`config.md`) лежит в таблице описаний в `internal/config/docs_test.go`. Тест требует строку на каждую настройку и отказывает лишней.
 
-## Собрать локально
+## Собрать сайт локально
 
-Hugo — официальная образ-сборка в Docker, чтобы версия совпадала с CI:
+Собирайте сайт официальным образом Hugo в Docker — так версия совпадает с CI:
 
 ```bash
 docker run --rm -e HOME=/tmp -e GOCACHE=/tmp/gocache -e GOPATH=/tmp/gopath \
   -v "$PWD/docs:/src" ghcr.io/gohugoio/hugo:v0.172.3 --source /src --destination /src/public
 ```
 
-Проверка ссылок — `htmltest` по собранному сайту (`public/`): внутренние ссылки и якоря, отсутствующие — ошибка сборки.
+Ссылки проверяет `htmltest` по собранному сайту (`public/`). Отсутствующая внутренняя ссылка или якорь — ошибка сборки.
 
 ## CI
 
-`.github/workflows/docs.yml`: на каждый pull request — генераторы (сверка), `hugo`, `htmltest`; на push в `main` — то же и публикация на GitHub Pages (`actions/deploy-pages`).
+Workflow `.github/workflows/docs.yml` на каждый pull request запускает генераторы (сверка), `hugo` и `htmltest`. На push в `main` он делает то же и публикует сайт на GitHub Pages (`actions/deploy-pages`).
 
 ## Проверка команд {#проверка-команд}
 
-Команды быстрых стартов прогнаны на чистом окружении 18 декабря 2026 (релиз 0.1.30); здесь записано, что именно и с каким результатом.
+Команды быстрых стартов проверены на чистом окружении 18 декабря 2026 (релизы 0.1.30 и 0.1.31). Ниже записано, что именно запускали и с каким результатом.
 
-**[Агент через MCP]({{< relref "/docs/quickstart/agent-mcp.md" >}})** — чистый локальный экземпляр 0.1.30 в Docker, токен выпущен командой из страницы. Shell-вкладка: `whoami` через `mcp()`-функцию ответил `{"email": …, "kind": "agent", "via": "pat"}`; `publish_artifact` с `wait_seconds: 60` из файла `report.md` — `status: succeeded`, `artifact.url` получен; `GET artifact.url` без токена — **200**.
+**[Docker одной командой]({{< relref "/docs/quickstart/docker.md" >}})** — образ `aifolio-renderer:0.1.31` (849 МБ), Docker 29.8. Контейнер стартовал за 4 с; `healthz` — `{"status":"ok"}`. Вход `admin@example.com` вернул 303 в дашборд. Токен выпущен командой `docker exec` из страницы. Вызов `publish_artifact` с `wait_seconds: 90` через shell-рецепт вернул `status: succeeded` за 3 с. Запрос `GET artifact.url` без токена — **200**, H1 «Итоги квартала»; строка видна в дашборде.
 
-**[Compose]({{< relref "/docs/quickstart/compose.md" >}})** — `git clone` во временную папку, `.env` из примера с двумя случайными секретами; на машине заняты 8080 и 3000, поэтому `AIFOLIO_HTTP_PORT=18080`, `AIFOLIO_GRAFANA_PORT=3001`, `AIFOLIO_PROMETHEUS_PORT=9091` (как советует страница), затем команды страницы дословно: `up -d --build` собрал и поднял стек; `healthz` — `{"status":"ok"}`, `/login` — **200**, `storage verify` — `artifacts: 1 … result: ok`; `user create` и `token create` отработали; `/metrics` API — 21 строка `aifolio_*`, воркера — 19, Grafana — 200.
+**[Агент через MCP]({{< relref "/docs/quickstart/agent-mcp.md" >}})** — чистый локальный экземпляр 0.1.30 в Docker; токен выпущен командой из страницы. Во вкладке shell функция `mcp()` вызвала `whoami` и получила `{"email": …, "kind": "agent", "via": "pat"}`. Вызов `publish_artifact` с `wait_seconds: 60` из файла `report.md` вернул `status: succeeded` и `artifact.url`. Запрос `GET artifact.url` без токена — **200**.
 
-**[Helm single]({{< relref "/docs/quickstart/helm-single.md" >}})** — `values.yaml` страницы дословно: `helm template` выходит с кодом 0, 8 ресурсов (Deployment с `serve --worker`, PVC, два HTTPRoute, ConfigMap, Secret), образ `aifolio-renderer:0.1.30`, SQLite на `/data/aifolio.db`; чарт проходит `validate-schemas.sh` (64 набора ресурсов, 0 неверных). Тот же чарт в том же режиме работает на домашней установке `artifacts.beatlezhis.ru`.
+**[Compose]({{< relref "/docs/quickstart/compose.md" >}})** — репозиторий клонирован командой `git clone` во временную папку, `.env` скопирован из примера с двумя случайными секретами. На машине заняты порты 8080 и 3000, поэтому заданы `AIFOLIO_HTTP_PORT=18080`, `AIFOLIO_GRAFANA_PORT=3001` и `AIFOLIO_PROMETHEUS_PORT=9091` — как советует страница. Дальше команды страницы выполнены дословно. Команда `up -d --build` собрала и подняла стек. Ответ `healthz` — `{"status":"ok"}`, ответ `/login` — **200**. Результат `storage verify` — `artifacts: 1 … result: ok`. Команды `user create` и `token create` отработали. В `/metrics` API — 21 строка `aifolio_*`, у воркера — 19, Grafana ответила 200.
 
-**[Helm cluster]({{< relref "/docs/quickstart/helm-cluster.md" >}})** — `values.yaml` страницы дословно: `helm template` выходит с кодом 0 — Deployment API и воркера, Role, PodDisruptionBudget, три NetworkPolicy, два Service, два HTTPRoute; `AIFOLIO_BUILD_EXECUTOR: "k8sjob"`, порт метрик `9090` у воркера; схема cluster проверена `validate-schemas.sh`. Живая установка в кластере с настоящими Job'ами — отдельная задача ([ROADMAP](https://github.com/BeatleZhis/AIFolio/blob/main/ROADMAP.md)).
+**[Helm single]({{< relref "/docs/quickstart/helm-single.md" >}})** — файл `values.yaml` страницы взят дословно. Команда `helm template` выходит с кодом 0 и отдаёт 8 ресурсов: Deployment с `serve --worker`, PVC, два HTTPRoute, ConfigMap и Secret. Образ — `aifolio-renderer:0.1.30`, SQLite лежит на `/data/aifolio.db`. Чарт проходит `validate-schemas.sh` — 64 набора ресурсов, 0 неверных. Тот же чарт в том же режиме работает на домашней установке `artifacts.beatlezhis.ru`.
+
+**[Helm cluster]({{< relref "/docs/quickstart/helm-cluster.md" >}})** — файл `values.yaml` страницы взят дословно. Команда `helm template` выходит с кодом 0 и отдаёт Deployment API и воркера, Role, PodDisruptionBudget, три NetworkPolicy, два Service и два HTTPRoute. В рендере — `AIFOLIO_BUILD_EXECUTOR: "k8sjob"` и порт метрик `9090` у воркера. Рендер режима `cluster` проверен `validate-schemas.sh`. Живая установка в кластере с настоящими Job'ами — отдельная задача ([ROADMAP](https://github.com/BeatleZhis/AIFolio/blob/main/ROADMAP.md)).
 
 > [!WARNING]
-> Если вы прогнали быстрый старт и что-то не совпало — [задача](https://github.com/BeatleZhis/AIFolio/issues/new) с выводом команды; поправим страницу.
+> Если вы прошли быстрый старт и что-то не совпало, создайте [задачу](https://github.com/BeatleZhis/AIFolio/issues/new) с выводом команды — поправим страницу.

@@ -3,15 +3,15 @@ title: Подключить вход по SSO (OIDC, Keycloak)
 weight: 31
 ---
 
-Один провайдер удостоверений даёт вход в дашборд и OAuth 2.1 для MCP-клиентов; токены агентов после этого можно не выпускать вручную. Как это устроено — [Аккаунты и подключения]({{< relref "/docs/learn/accounts.md" >}}).
+Один провайдер удостоверений даёт вход в дашборд и OAuth 2.1 для MCP-клиентов. После этого токены агентам не нужно выпускать вручную. Как это устроено — в разделе [Аккаунты и подключения]({{< relref "/docs/learn/accounts.md" >}}).
 
-## В IdP
+## Настроить в IdP
 
-1. Клиент confidencial для сервиса (`client_id`, `client_secret`) с redirect URI `https://<хост приложения>/login/oidc/callback`.
-2. Публикация discovery (`/.well-known/openid-configuration`) и JWKS — сервис проверяет токены по ключам IdP.
-3. Группы или роли в claim `groups` (или другом — `AIFOLIO_OIDC_ROLE_CLAIM`); для MCP-клиента — ещё один клиент, публичный, с PKCE, и audience, равной адресу `/mcp`.
+1. Создайте для сервиса конфиденциальный клиент (`client_id`, `client_secret`) с redirect URI `https://<хост приложения>/login/oidc/callback`.
+2. Убедитесь, что IdP публикует discovery (`/.well-known/openid-configuration`) и JWKS. Сервис проверяет токены по ключам IdP.
+3. Передавайте группы или роли в claim `groups` или в другой claim, который задан в `AIFOLIO_OIDC_ROLE_CLAIM`. Для MCP-клиента создайте ещё один клиент — публичный, с PKCE и audience, равной адресу `/mcp`.
 
-## В чарте
+## Настроить в чарте
 
 ```yaml
 auth:
@@ -27,13 +27,13 @@ secrets:
     keys: [AIFOLIO_AUTH_SESSION_SECRET, AIFOLIO_OIDC_CLIENT_SECRET]
 ```
 
-Без External Secrets положите `AIFOLIO_OIDC_CLIENT_SECRET` в Secret приложения (`secrets.existingSecret`). Чарт отказывается рендерить, если OIDC включён без секрета клиента.
+Без External Secrets положите `AIFOLIO_OIDC_CLIENT_SECRET` в Secret приложения (`secrets.existingSecret`). Если OIDC включён без секрета клиента, чарт отказывается рендерить.
 
-## Проверить
+## Проверить вход
 
-1. `https://<хост приложения>/login` — кнопка входа через провайдера; после входа — дашборд.
-2. MCP-клиент с OAuth: адрес `/mcp`, discovery `/.well-known/oauth-protected-resource/mcp` называет сервер авторизации; после входа в IdP агент получает токен и публикует от имени своего аккаунта.
+1. Откройте `https://<хост приложения>/login` — на странице есть кнопка входа через провайдера. После входа откроется дашборд.
+2. Подключите MCP-клиент с OAuth по адресу `/mcp`. Discovery `/.well-known/oauth-protected-resource/mcp` называет сервер авторизации. После входа в IdP агент получает токен и публикует от имени своего аккаунта.
 
 ## Роли
 
-Роли читаются из claim `groups` (настраивается `AIFOLIO_OIDC_ROLE_CLAIM`), а у Keycloak — ещё из `realm_access.roles` и `resource_access.<clientId>.roles`. Значение `admin` даёт администратора; адреса из `auth.adminEmails` — тоже. Первого администратора можно задать и через `auth.admin` — см. [Справочник чарта]({{< relref "/docs/reference/chart.md" >}}).
+Сервис читает роли из claim `groups` (claim задаётся в `AIFOLIO_OIDC_ROLE_CLAIM`). У Keycloak сервис читает также `realm_access.roles` и `resource_access.<clientId>.roles`. Значение `admin` даёт администратора. Адреса из `auth.adminEmails` дают администратора тоже. Первого администратора можно задать и через `auth.admin` — описание в [Справочнике чарта]({{< relref "/docs/reference/chart.md" >}}).
