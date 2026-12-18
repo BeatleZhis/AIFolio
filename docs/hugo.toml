@@ -3,7 +3,7 @@
 # no copy of the theme in the repository, pinned in go.mod.
 baseURL = "https://beatlezhis.github.io/AIFolio/"
 title = "AIFolio"
-languageCode = "ru"
+locale = "ru"
 defaultContentLanguage = "ru"
 enableGitInfo = true
 disablePathToLower = true

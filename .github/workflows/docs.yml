@@ -54,7 +54,7 @@ jobs:
       - name: Build for the link check
         run: |
           mkdir -p docs/public-check
-          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/tmp/gocache -e GOPATH=/tmp/gopath \
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/tmp/gocache -e GOPATH=/tmp/gopath -e GOMODCACHE=/tmp/gomodcache -e GOFLAGS=-mod=mod \
             -v "$PWD/docs:/src" "$HUGO_IMAGE:$HUGO_VERSION" --source /src --destination /src/public-check --baseURL http://localhost/ --cleanDestinationDir
 
       - name: Check links
@@ -65,7 +65,7 @@ jobs:
       - name: Build for publishing
         run: |
           mkdir -p docs/public
-          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/tmp/gocache -e GOPATH=/tmp/gopath \
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/tmp/gocache -e GOPATH=/tmp/gopath -e GOMODCACHE=/tmp/gomodcache -e GOFLAGS=-mod=mod \
             -v "$PWD/docs:/src" "$HUGO_IMAGE:$HUGO_VERSION" --source /src --destination /src/public --cleanDestinationDir
           test -f docs/public/docs/index.html
 
