@@ -55,6 +55,14 @@ func newHarness(t *testing.T) *harness {
 // newHarnessWith lets a test adjust the configuration before the app opens.
 func newHarnessWith(t *testing.T, mutate func(*config.Config)) *harness {
 	t.Helper()
+	return newHarnessClock(t, mutate, nil)
+}
+
+// newHarnessClock is newHarnessWith with the service clock replaced: tests of
+// windowed behaviour (rate limits) must not depend on where the wall clock
+// sits inside the window — one run crossed a minute boundary mid-test.
+func newHarnessClock(t *testing.T, mutate func(*config.Config), now func() time.Time) *harness {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("shell stub")
 	}
@@ -83,7 +91,7 @@ func newHarnessWith(t *testing.T, mutate func(*config.Config)) *harness {
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	t.Cleanup(func() { slog.SetDefault(old) })
 	ctx := context.Background()
-	a, err := Open(ctx, Options{Cfg: cfg, Version: "test"})
+	a, err := Open(ctx, Options{Cfg: cfg, Version: "test", Now: now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1462,10 +1470,11 @@ func (h *harness) metricsBody() string {
 // otherwise. A client over the limit gets 429 with Retry-After; the metrics
 // show how many clients the limiter can tell apart.
 func TestRateLimits(t *testing.T) {
-	h := newHarnessWith(t, func(c *config.Config) {
+	clock := time.Date(2026, 12, 18, 10, 0, 30, 0, time.UTC)
+	h := newHarnessClock(t, func(c *config.Config) {
 		c.Auth.LoginProviders = []string{"password"}
 		c.RateLimit = config.RateLimitConfig{Window: time.Minute, Login: 2, MCP: 3, API: 2}
-	})
+	}, func() time.Time { return clock })
 	ctx := context.Background()
 	// Login: two attempts go through (and fail), the third is refused by the limiter.
 	b := h.browser()
