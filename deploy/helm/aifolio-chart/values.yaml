@@ -256,6 +256,31 @@ cluster:
     create: true
     minAvailable: 1
 
+# The Grafana dashboard (dashboards/aifolio.json) as a ConfigMap, picked up by
+# Grafana's dashboard sidecar (kube-prometheus-stack:
+# grafana.sidecar.dashboards.enabled) through the label below and re-imported
+# on every change of the chart. The label and the folder annotation are the
+# sidecar's defaults; override them to match your Grafana.
+dashboards:
+  enabled: true
+  label: grafana_dashboard
+  labelValue: "1"
+  folderAnnotation: grafana_folder
+  folder: AIFolio
+
+# Requests per client per window on each surface; 0 leaves the surface alone.
+# A client is its address, or its token once authenticated. Behind a proxy
+# (HTTPRoute, ingress) set trustedProxies to the proxies' address range — the
+# Gateway's pods — or every request through them counts as one client and the
+# limits turn into a lockout for everybody. The aifolio_ratelimit_clients
+# metric stays at one when that is the case.
+rateLimit:
+  window: 1m
+  login: 0
+  mcp: 0
+  api: 0
+  trustedProxies: []
+
 # The worker's maintenance pass, in both modes: how often it runs and what it
 # may forget. Durations are Go durations. interval 0 switches the pass off;
 # failedBuilds 0 keeps failed and cancelled builds whole. A closed link can be

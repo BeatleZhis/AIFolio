@@ -696,6 +696,49 @@ func (q *Q) DeleteArtifact(ctx context.Context, id string, closedBefore time.Tim
 	return err
 }
 
+// HitRateLimit counts one request of a scope for a client inside the window
+// that starts at windowStart, and returns the count after it. A row from an
+// earlier window restarts at one: the budget comes back by itself when the
+// window passes, whatever replica serves the next request.
+func (q *Q) HitRateLimit(ctx context.Context, scope, client string, windowStart time.Time) (int, error) {
+	var count int
+	err := q.row(ctx, "INSERT INTO rate_limits (scope, client, window_start, count) VALUES (?, ?, ?, 1) "+
+		"ON CONFLICT (scope, client) DO UPDATE SET count = CASE WHEN rate_limits.window_start = excluded.window_start "+
+		"THEN rate_limits.count + 1 ELSE 1 END, window_start = excluded.window_start RETURNING count",
+		scope, client, windowStart.UnixMicro()).Scan(&count)
+	return count, err
+}
+
+// PurgeRateLimits drops the windows that ended before the given time, so the
+// table holds only the clients of the current window.
+func (q *Q) PurgeRateLimits(ctx context.Context, before time.Time) (int64, error) {
+	res, err := q.exec(ctx, "DELETE FROM rate_limits WHERE window_start < ?", before.UnixMicro())
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// CountRateLimitClients is how many clients the limiter currently tracks, per
+// scope: one for every client it can tell apart.
+func (q *Q) CountRateLimitClients(ctx context.Context) (map[string]int64, error) {
+	rows, err := q.query(ctx, "SELECT scope, COUNT(*) FROM rate_limits GROUP BY scope")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var scope string
+		var n int64
+		if err := rows.Scan(&scope, &n); err != nil {
+			return nil, err
+		}
+		out[scope] = n
+	}
+	return out, rows.Err()
+}
+
 // ClaimMaintenance records a maintenance pass at now and reports whether this
 // caller may run it: the first caller in every period wins, so two worker
 // replicas run one pass between them, and a restart does not add a pass.

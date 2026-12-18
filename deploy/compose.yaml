@@ -78,6 +78,10 @@ services:
       AIFOLIO_OIDC_CLIENT_ID: ${AIFOLIO_OIDC_CLIENT_ID:-}
       AIFOLIO_OIDC_CLIENT_SECRET: ${AIFOLIO_OIDC_CLIENT_SECRET:-}
       AIFOLIO_LOG_LEVEL: ${AIFOLIO_LOG_LEVEL:-info}
+      AIFOLIO_RATELIMIT_LOGIN: ${AIFOLIO_RATELIMIT_LOGIN:-0}
+      AIFOLIO_RATELIMIT_MCP: ${AIFOLIO_RATELIMIT_MCP:-0}
+      AIFOLIO_RATELIMIT_API: ${AIFOLIO_RATELIMIT_API:-0}
+      AIFOLIO_TRUSTED_PROXIES: ${AIFOLIO_TRUSTED_PROXIES:-}
     depends_on:
       postgres:
         condition: service_healthy
@@ -125,6 +129,35 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+
+  # Metrics: Prometheus scrapes the API and the worker, Grafana shows the
+  # dashboard the chart ships (provisioned from the chart's own file, so the
+  # stand proves what the sidecar in a cluster would import).
+  prometheus:
+    image: ${PROMETHEUS_IMAGE:-prom/prometheus:v3.5.0}
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/tmp/prometheus"]
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "${AIFOLIO_PROMETHEUS_PORT:-9091}:9090"
+
+  grafana:
+    image: ${GRAFANA_IMAGE:-grafana/grafana:12.1.0}
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./helm/aifolio-chart/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "${AIFOLIO_GRAFANA_PORT:-3000}:3000"
+    depends_on:
+      prometheus:
+        condition: service_started
 
 volumes:
   pgdata:

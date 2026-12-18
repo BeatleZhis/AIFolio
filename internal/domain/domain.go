@@ -80,6 +80,7 @@ const (
 	KindInvalid         Kind = "invalid"
 	KindForbidden       Kind = "forbidden"
 	KindUnauthorized    Kind = "unauthorized"
+	KindRateLimited     Kind = "rate_limited"
 	// KindGone marks an expired build capability (HTTP 410).
 	KindGone Kind = "gone"
 )
@@ -132,6 +133,8 @@ func HTTPStatus(err error) int {
 			return 403
 		case KindUnauthorized:
 			return 401
+		case KindRateLimited:
+			return 429
 		case KindGone:
 			return 410
 		}

@@ -48,12 +48,18 @@ type Recorder struct {
 	duration  *prometheus.HistogramVec
 	pages     prometheus.Histogram
 	responses *prometheus.CounterVec
+	clients   func(context.Context) map[string]int64
+	limited   *prometheus.GaugeVec
 }
 
-// New builds a recorder; queue is read at every scrape and may be nil, which
-// leaves the queue gauges at NaN.
-func New(queue func(context.Context) (QueueState, error)) *Recorder {
+// New builds a recorder; queue and clients are read at every scrape and may be
+// nil: the queue gauges are then NaN, the client count absent.
+func New(queue func(context.Context) (QueueState, error), clients func(context.Context) map[string]int64) *Recorder {
 	r := &Recorder{queue: queue, reg: prometheus.NewRegistry()}
+	r.clients = clients
+	if r.clients == nil {
+		r.clients = func(context.Context) map[string]int64 { return nil }
+	}
 	r.reg.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 	r.renders = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "aifolio_renders_total", Help: "Finished builds by outcome: succeeded, failed or cancelled.",
@@ -70,7 +76,10 @@ func New(queue func(context.Context) (QueueState, error)) *Recorder {
 		Name: "aifolio_http_responses_total",
 		Help: "Responses by surface and status code: 401 and 403 are access denials, 5xx internal errors.",
 	}, []string{"surface", "code"})
-	r.reg.MustRegister(r.renders, r.duration, r.pages, r.responses,
+	r.limited = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "aifolio_ratelimit_clients", Help: "Clients the rate limiter counts, per scope: behind a proxy, a count that stays at one means the proxy is not trusted and everybody shares one budget.",
+	}, []string{"scope"})
+	r.reg.MustRegister(r.renders, r.duration, r.pages, r.responses, r.limited,
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "aifolio_builds_queued", Help: "Builds waiting for a worker, as the metadata store counts them."}, func() float64 { return r.read().Queued }),
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "aifolio_builds_running", Help: "Builds a worker has claimed, as the metadata store counts them."}, func() float64 { return r.read().Running }),
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "aifolio_queue_oldest_queued_age_seconds", Help: "Age of the oldest queued build; 0 when the queue is empty."}, func() float64 { return r.read().OldestQueuedAge }),
@@ -117,9 +126,22 @@ func (r *Recorder) ObserveHTTP(surface string, code int) {
 	r.responses.WithLabelValues(surface, strconv.Itoa(code)).Inc()
 }
 
+// readClients refreshes the client gauges at scrape time.
+func (r *Recorder) readClients() {
+	ctx, cancel := context.WithTimeout(context.Background(), scrapeTimeout)
+	defer cancel()
+	for scope, n := range r.clients(ctx) {
+		r.limited.WithLabelValues(scope).Set(float64(n))
+	}
+}
+
 // Handler serves the exposition format.
 func (r *Recorder) Handler() http.Handler {
-	return promhttp.HandlerFor(r.reg, promhttp.HandlerOpts{})
+	inner := promhttp.HandlerFor(r.reg, promhttp.HandlerOpts{})
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		r.readClients()
+		inner.ServeHTTP(w, req)
+	})
 }
 
 // Surface names the part of the handler a path belongs to.

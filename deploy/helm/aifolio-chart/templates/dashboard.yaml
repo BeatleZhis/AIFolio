@@ -1,0 +1,18 @@
+{{- if .Values.dashboards.enabled }}
+{{- /* The Grafana dashboard ships with the chart: the sidecar Grafana runs in
+       kube-prometheus-stack (grafana.sidecar.dashboards) imports every
+       ConfigMap with the label and re-imports it whenever the chart changes,
+       so a new metric name never leaves a broken panel behind. */ -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "aifolio.fullname" . }}-dashboard
+  labels:
+    {{- include "aifolio.labels" . | nindent 4 }}
+    {{ .Values.dashboards.label }}: {{ .Values.dashboards.labelValue | quote }}
+  annotations:
+    {{ .Values.dashboards.folderAnnotation }}: {{ .Values.dashboards.folder | quote }}
+data:
+  aifolio.json: |-
+{{ .Files.Get "dashboards/aifolio.json" | indent 4 }}
+{{- end }}

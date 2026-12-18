@@ -152,7 +152,7 @@ docker build --target renderer -t aifolio-renderer:dev --build-arg VERSION="$(gi
 
 ```bash
 helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
-  --version 0.1.26 --namespace aifolio --create-namespace -f values.yaml
+  --version 0.1.27 --namespace aifolio --create-namespace -f values.yaml
 ```
 
 Топологию выбирает один переключатель `mode`, как `VMSingle` и `VMCluster` у Victoria Metrics. Остальное — производное от него: чарт отказывается рендерить настройки, которые режиму противоречат.
@@ -254,6 +254,20 @@ deploy/homelab/argocd-sync.sh vX.Y.Z --push   # подготовить, зако
 
 `kubectl apply -k deploy/k8s` остаётся для быстрой проверки без чарта; набор эквивалентен чарту с включёнными кластером PostgreSQL, ExternalSecret и Ingress.
 
+## Лимиты запросов
+
+Сервис ограничивает запросы на клиента за окно времени отдельно для входа, MCP-эндпоинта и HTTP API. Превысивший лимит получает `429` с заголовком `Retry-After`; после окна доступ возвращается сам. Счётчики живут в базе, поэтому реплики за одним балансировщиком тратят один бюджет. Клиент — адрес запроса; для запросов с токеном — подключение (токен), так что агенты одного адреса не делят лимит. По умолчанию лимиты выключены (`0`).
+
+| Переменная | По умолчанию | Смысл |
+|---|---|---|
+| `AIFOLIO_RATELIMIT_WINDOW` | 1m | окно |
+| `AIFOLIO_RATELIMIT_LOGIN` | 0 | попыток входа на клиента за окно (0 — без лимита) |
+| `AIFOLIO_RATELIMIT_MCP` | 0 | запросов к `/mcp` за окно; запросы без токена считаются по адресу |
+| `AIFOLIO_RATELIMIT_API` | 0 | запросов к `/api/v1/…` за окно |
+| `AIFOLIO_TRUSTED_PROXIES` | — | сети прокси (CIDR, через запятую), чей `X-Forwarded-For` называет клиента |
+
+За прокси (HTTPRoute, ingress) обязательно укажите `AIFOLIO_TRUSTED_PROXIES` — иначе все запросы через прокси считаются одним клиентом, и лимит превращается в общую блокировку. Признак: `aifolio_ratelimit_clients` не поднимается выше 1. В чарте — блок `rateLimit` (`trustedProxies` — адреса подов Gateway).
+
 ## Метрики
 
 `GET /metrics` на хосте приложения отдаёт Prometheus-формат (без токена; в Kubernetes доступ ограничивает NetworkPolicy — `networkPolicy.metricsNamespaces`, а `serviceMonitor.enabled` создаёт ServiceMonitor для Prometheus Operator):
@@ -267,6 +281,12 @@ deploy/homelab/argocd-sync.sh vX.Y.Z --push   # подготовить, зако
 | `aifolio_http_responses_total{surface,code}` | ответы по поверхности (`api`, `mcp`, `web`, `reader`, `other`) и коду: отказы доступа — `401`/`403`, внутренние ошибки — `5xx` |
 
 В метках только фиксированные словари: идентификаторы пользователей, артефактов, сборок и токенов в них не попадают. Примеры запросов: отказы доступа — `sum by (surface) (rate(aifolio_http_responses_total{code=~"401|403"}[5m]))`, доля неудачных рендеров — `sum(rate(aifolio_renders_total{outcome="failed"}[15m])) / sum(rate(aifolio_renders_total[15m]))`.
+
+### Дашборд Grafana
+
+Чарт кладёт готовый дашборд **AIFolio** (`deploy/helm/aifolio-chart/dashboards/aifolio.json`) ConfigMap'ом с меткой `grafana_dashboard: "1"` (блок `dashboards` в values): sidecar Grafana из kube-prometheus-stack (`grafana.sidecar.dashboards.enabled`) подхватывает его сам и переимпортирует при каждом изменении чарта. На панели: очередь и возраст старейшей сборки, исходы и длительность рендера, доля неудач, отказы доступа и ошибки по поверхностям, размер страниц, клиенты под лимитом; пороги — растущая очередь, старейшая сборка > 5/15 мин, доля неудач 10 %/30 %, ошибки 5xx.
+
+Запросы дашборда проверяются против настоящего Prometheus: `deploy/helm/test-dashboard.sh http://localhost:9091 --data` — на compose-стенде (там есть `prometheus` и `grafana` с провижинингом того же файла).
 
 ## Резервное копирование и проверка целостности
 
@@ -298,6 +318,7 @@ kubectl -n aifolio exec deploy/aifolio -- /usr/local/bin/aifolio storage verify
 | `AIFOLIO_RETENTION_FAILED_BUILDS` | 168h | сколько хранить тело и текст ошибки неудачных сборок (0 — вечно) |
 | `AIFOLIO_RETENTION_CLOSED_ARTIFACTS` | 720h | окно восстановления закрытой ссылки, затем удаление насовсем |
 | `AIFOLIO_RETENTION_ORPHAN_GRACE` | 1h | сколько живёт объект без ссылок, прежде чем проход его удалит |
+| `AIFOLIO_RATELIMIT_LOGIN` / `_MCP` / `_API` | 0 | лимиты запросов на клиента за `AIFOLIO_RATELIMIT_WINDOW` (см. «Лимиты запросов») |
 
 Полный список — в `internal/config/config.go`; невалидная конфигурация останавливает запуск с перечнем ошибок.
 
