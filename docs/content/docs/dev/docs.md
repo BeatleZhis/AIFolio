@@ -49,6 +49,5 @@ docker run --rm -e HOME=/tmp -e GOCACHE=/tmp/gocache -e GOPATH=/tmp/gopath \
 
 **[Helm cluster]({{< relref "/docs/quickstart/helm-cluster.md" >}})** — `values.yaml` страницы дословно: `helm template` выходит с кодом 0 — Deployment API и воркера, Role, PodDisruptionBudget, три NetworkPolicy, два Service, два HTTPRoute; `AIFOLIO_BUILD_EXECUTOR: "k8sjob"`, порт метрик `9090` у воркера; схема cluster проверена `validate-schemas.sh`. Живая установка в кластере с настоящими Job'ами — отдельная задача ([ROADMAP](https://github.com/BeatleZhis/AIFolio/blob/main/ROADMAP.md)).
 
-{{< hint warning >}}
-Если вы прогнали быстрый старт и что-то не совпало — [задача](https://github.com/BeatleZhis/AIFolio/issues/new) с выводом команды; поправим страницу.
-{{< /hint >}}
+> [!WARNING]
+> Если вы прогнали быстрый старт и что-то не совпало — [задача](https://github.com/BeatleZhis/AIFolio/issues/new) с выводом команды; поправим страницу.

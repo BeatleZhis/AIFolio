@@ -85,7 +85,7 @@ func row(path string, v, k *yaml.Node) string {
 	if v.Tag == "!!null" {
 		def = "null"
 	}
-	return "| \u0060" + path + "\u0060 | \u0060" + strings.ReplaceAll(def, "|", "\\|") + "\u0060 | " + strings.ReplaceAll(comment(c), "|", "\\|") + " |\n"
+	return "| \u0060" + path + "\u0060 | \u0060" + strings.ReplaceAll(strings.ReplaceAll(def, "|", "\\|"), "<", "&lt;") + "\u0060 | " + strings.ReplaceAll(strings.ReplaceAll(comment(c), "|", "\\|"), "<", "&lt;") + " |\n"
 }
 
 // comment flattens a YAML comment block into one line of prose.

@@ -23,7 +23,7 @@ func Updating() bool { return os.Getenv("AIFOLIO_DOCS_UPDATE") == "1" }
 func Page(title string, weight int, generator, intro, body string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "---\ntitle: %s\nweight: %d\n---\n\n", title, weight)
-	fmt.Fprintf(&b, "<!-- Сгенерировано тестом %s; не править руками: %s -->\n\n", generator, "AIFOLIO_DOCS_UPDATE=1 go test ./... -run Reference")
+	fmt.Fprintf(&b, "> Сгенерировано тестом %s — не правьте руками: %s.\n\n", generator, "\u0060AIFOLIO_DOCS_UPDATE=1 go test ./... -run Reference\u0060")
 	b.WriteString(intro)
 	b.WriteString("\n\n")
 	b.WriteString(strings.TrimSpace(body))

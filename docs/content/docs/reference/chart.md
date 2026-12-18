@@ -3,7 +3,7 @@ title: Значения Helm-чарта
 weight: 44
 ---
 
-<!-- Сгенерировано тестом TestReferenceChart; не править руками: AIFOLIO_DOCS_UPDATE=1 go test ./... -run Reference -->
+> Сгенерировано тестом TestReferenceChart — не правьте руками: `AIFOLIO_DOCS_UPDATE=1 go test ./... -run Reference`.
 
 Каждый ключ values.yaml с значением по умолчанию и комментарием из файла.
 
@@ -262,7 +262,7 @@ Kubernetes Ingress: one object for the application host, one for the reader host
 | `ingress.certificate.externalSecret.enabled` | `false` |  |
 | `ingress.certificate.externalSecret.apiVersion` | `external-secrets.io/v1` |  |
 | `ingress.certificate.externalSecret.refreshInterval` | `24h` |  |
-| `ingress.certificate.externalSecret.secretName` | `"` | The TLS Secret the Ingress objects or the Gateway reference. Defaults to <release>-tls. |
+| `ingress.certificate.externalSecret.secretName` | `"` | The TLS Secret the Ingress objects or the Gateway reference. Defaults to &lt;release>-tls. |
 | `ingress.certificate.externalSecret.secretStore.kind` | `ClusterSecretStore` |  |
 | `ingress.certificate.externalSecret.secretStore.name` | `vault` |  |
 | `ingress.certificate.externalSecret.remoteKey` | `*.example.com` |  |

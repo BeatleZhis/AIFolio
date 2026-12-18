@@ -3,7 +3,7 @@ title: Инструменты MCP
 weight: 41
 ---
 
-<!-- Сгенерировано тестом TestReferenceMCP; не править руками: AIFOLIO_DOCS_UPDATE=1 go test ./... -run Reference -->
+> Сгенерировано тестом TestReferenceMCP — не правьте руками: `AIFOLIO_DOCS_UPDATE=1 go test ./... -run Reference`.
 
 Что умеет агент через MCP: инструменты, их аргументы и результаты, промпты.
 

@@ -3,7 +3,7 @@ title: Команды CLI
 weight: 43
 ---
 
-<!-- Сгенерировано тестом TestReferenceCLI; не править руками: AIFOLIO_DOCS_UPDATE=1 go test ./... -run Reference -->
+> Сгенерировано тестом TestReferenceCLI — не правьте руками: `AIFOLIO_DOCS_UPDATE=1 go test ./... -run Reference`.
 
 Подкоманды бинарника `aifolio`.
 

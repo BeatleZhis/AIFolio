@@ -3,7 +3,7 @@ title: Настройки AIFOLIO_*
 weight: 42
 ---
 
-<!-- Сгенерировано тестом TestReferenceConfig; не править руками: AIFOLIO_DOCS_UPDATE=1 go test ./... -run Reference -->
+> Сгенерировано тестом TestReferenceConfig — не правьте руками: `AIFOLIO_DOCS_UPDATE=1 go test ./... -run Reference`.
 
 Все переменные окружения, которые читает сервис: значение по умолчанию, смысл и проверка при старте.
 

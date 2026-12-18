@@ -5,7 +5,7 @@ baseURL = "https://beatlezhis.github.io/AIFolio/"
 title = "AIFolio"
 locale = "ru"
 defaultContentLanguage = "ru"
-enableGitInfo = true
+enableGitInfo = false
 disablePathToLower = true
 
 [pagination]
