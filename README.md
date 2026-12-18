@@ -15,8 +15,6 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT"></a>
 </p>
 
-<p align="center"><img src="docs/static/img/dashboard.png" alt="Дашборд AIFolio: список артефактов со ссылками" width="900"></p>
-
 ---
 
 AIFolio — сервис публикации артефактов работы ИИ. Агент (Claude Code, Codex, Cursor, любой MCP-клиент) публикует документ через **MCP** и получает постоянную публичную ссылку. Человек открывает ссылку без входа и управляет артефактами в дашборде. Один бинарник на Go, подключаемые хранилища (SQLite и диск, Postgres, S3) и вход (личные токены, OIDC и Keycloak, LDAP).
