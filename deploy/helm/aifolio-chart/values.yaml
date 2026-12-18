@@ -263,6 +263,10 @@ cluster:
 # sidecar's defaults; override them to match your Grafana.
 dashboards:
   enabled: true
+  # Where the ConfigMap lives: Grafana's sidecar often watches only its own
+  # namespace, so point this at it (e.g. monitoring) when the dashboards do
+  # not appear; the default is the release namespace.
+  namespace: ""
   label: grafana_dashboard
   labelValue: "1"
   folderAnnotation: grafana_folder
@@ -402,6 +406,14 @@ httpRoute:
     tlsSecretName: ""
 
 serviceMonitor:
+  enabled: false
+  interval: 30s
+  labels: {}
+
+# The same for VictoriaMetrics' operator (VMServiceScrape for vmagent): the
+# worker's scrape is only rendered in cluster mode — in single mode one pod
+# exports everything.
+vmServiceScrape:
   enabled: false
   interval: 30s
   labels: {}

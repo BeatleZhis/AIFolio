@@ -113,6 +113,10 @@ expect "rate limits" "$rout" 'AIFOLIO_TRUSTED_PROXIES: "10.42.0.0/16,192.0.2.10"
 expect "single" "$out" "name: aifolio-dashboard"
 expect "single" "$out" 'grafana_dashboard: "1"'
 expect "single" "$out" 'grafana_folder: "AIFolio"'
+rout=$(rendered -f examples/single.yaml --set dashboards.namespace=monitoring)
+expect "dashboards namespace" "$rout" 'namespace: "monitoring"'
+rout=$(rendered -f examples/single.yaml | awk '/^kind: ConfigMap/{f=0} /name: aifolio-dashboard/{f=1} f' | grep -c '^  namespace: "aifolio"')
+[ "$rout" = 1 ] && echo x >> "$passes" || { echo "FAIL: dashboards namespace — default is the release namespace" >&2; echo x >> "$fails"; }
 dash=$(rendered -f examples/single.yaml | awk '/^  aifolio.json: \|-/{f=1; next} f && /^[^ ]/{f=0} f' | sed 's/^    //')
 printf '%s\n' "$dash" | python3 -c 'import json,sys; d=json.load(sys.stdin); ps=[p for p in d["panels"] if "targets" in p]; assert len(ps) >= 10, len(ps); assert d["uid"] == "aifolio"' || { echo "FAIL: dashboard json does not parse or lost panels" >&2; echo x >> "$fails"; }
 rout=$(rendered -f examples/single.yaml --set dashboards.enabled=false)
@@ -268,6 +272,16 @@ rout=$(rendered -f examples/single.yaml --set serviceMonitor.enabled=true)
 count "single monitors" "$rout" 1 ServiceMonitor
 refuse "single monitors" "$rout" "component: worker"
 refuse "single monitors" "$rout" "AIFOLIO_WORKER_LISTEN_ADDR"
+# VictoriaMetrics' operator gets the same endpoints as VMServiceScrape.
+rout=$(rendered -f examples/cluster.yaml --set vmServiceScrape.enabled=true)
+count "cluster vm scrapes" "$rout" 2 VMServiceScrape
+expect "cluster vm scrapes" "$rout" "name: aifolio-worker"
+expect "cluster vm scrapes" "$rout" "- port: metrics"
+rout=$(rendered -f examples/single.yaml --set vmServiceScrape.enabled=true)
+count "single vm scrapes" "$rout" 1 VMServiceScrape
+refuse "single vm scrapes" "$rout" "name: aifolio-worker"
+rout=$(rendered -f examples/single.yaml)
+refuse "vm scrapes off" "$rout" "VMServiceScrape"
 expect "cluster" "$out" "http://aifolio-api.aifolio.svc:8080"
 expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_SERVICE_ACCOUNT: "aifolio-build"'
 expect "cluster" "$out" "name: aifolio-pg-app"                       # the DSN comes from the cluster's own secret

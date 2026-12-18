@@ -152,7 +152,7 @@ docker build --target renderer -t aifolio-renderer:dev --build-arg VERSION="$(gi
 
 ```bash
 helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
-  --version 0.1.27 --namespace aifolio --create-namespace -f values.yaml
+  --version 0.1.28 --namespace aifolio --create-namespace -f values.yaml
 ```
 
 Топологию выбирает один переключатель `mode`, как `VMSingle` и `VMCluster` у Victoria Metrics. Остальное — производное от него: чарт отказывается рендерить настройки, которые режиму противоречат.
@@ -283,6 +283,8 @@ deploy/homelab/argocd-sync.sh vX.Y.Z --push   # подготовить, зако
 В метках только фиксированные словари: идентификаторы пользователей, артефактов, сборок и токенов в них не попадают. Примеры запросов: отказы доступа — `sum by (surface) (rate(aifolio_http_responses_total{code=~"401|403"}[5m]))`, доля неудачных рендеров — `sum(rate(aifolio_renders_total{outcome="failed"}[15m])) / sum(rate(aifolio_renders_total[15m]))`.
 
 ### Дашборд Grafana
+
+Для Prometheus Operator дашборд и сбор метрик включаются `serviceMonitor.enabled`, для VictoriaMetrics (`vmagent`) — `vmServiceScrape.enabled` (VMServiceScrape для API и, в cluster-режиме, воркера).
 
 Чарт кладёт готовый дашборд **AIFolio** (`deploy/helm/aifolio-chart/dashboards/aifolio.json`) ConfigMap'ом с меткой `grafana_dashboard: "1"` (блок `dashboards` в values): sidecar Grafana из kube-prometheus-stack (`grafana.sidecar.dashboards.enabled`) подхватывает его сам и переимпортирует при каждом изменении чарта. На панели: очередь и возраст старейшей сборки, исходы и длительность рендера, доля неудач, отказы доступа и ошибки по поверхностям, размер страниц, клиенты под лимитом; пороги — растущая очередь, старейшая сборка > 5/15 мин, доля неудач 10 %/30 %, ошибки 5xx.
 

@@ -1,0 +1,46 @@
+{{- /* For VictoriaMetrics' operator (vmagent): the same endpoints as the
+       ServiceMonitor, as a VMServiceScrape. vmagent with an empty
+       serviceScrapeSelector picks the object up by itself. */ -}}
+{{- if .Values.vmServiceScrape.enabled }}
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: {{ include "aifolio.fullname" . }}
+  labels:
+    {{- include "aifolio.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+  {{- with .Values.vmServiceScrape.labels }}
+  {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "aifolio.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: api
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: {{ .Values.vmServiceScrape.interval | quote }}
+{{- if eq (include "aifolio.mode" .) "cluster" }}
+---
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMServiceScrape
+metadata:
+  name: {{ include "aifolio.fullname" . }}-worker
+  labels:
+    {{- include "aifolio.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+  {{- with .Values.vmServiceScrape.labels }}
+  {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "aifolio.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: worker
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: {{ .Values.vmServiceScrape.interval | quote }}
+{{- end }}
+{{- end }}
