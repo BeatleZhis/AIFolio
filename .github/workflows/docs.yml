@@ -1,0 +1,85 @@
+# The documentation site (docs/, Hugo): on every pull request the generated
+# reference pages are checked against the code, the site is built and every
+# internal link and anchor is resolved; on main the built site is also
+# published to GitHub Pages (https://beatlezhis.github.io/AIFolio/).
+name: docs
+
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "docs/**"
+      - "internal/**"
+      - "cmd/**"
+      - "deploy/helm/aifolio-chart/values.yaml"
+      - ".github/workflows/docs.yml"
+      - "README.md"
+      - "go.mod"
+      - "go.sum"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  HUGO_VERSION: v0.172.3
+  HUGO_IMAGE: ghcr.io/gohugoio/hugo
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      # The reference pages are generated from the code; a page that differs
+      # from what the generators render means somebody forgot to run them.
+      - name: Generated reference pages are current
+        run: go test ./internal/app/ ./internal/config/ ./cmd/aifolio/ ./internal/docsref/ -run Reference
+
+      # The same Hugo build as locally: the official image, pinned version.
+      # htmltest resolves links from the site root, so the check build uses a
+      # root base URL; the published build uses the real one.
+      - name: Build for the link check
+        run: |
+          mkdir -p docs/public-check
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/tmp/gocache -e GOPATH=/tmp/gopath \
+            -v "$PWD/docs:/src" "$HUGO_IMAGE:$HUGO_VERSION" --source /src --destination /src/public-check --baseURL http://localhost/ --cleanDestinationDir
+
+      - name: Check links
+        run: |
+          go install github.com/wjdp/htmltest@latest
+          "$(go env GOPATH)/bin/htmltest" -s docs/public-check
+
+      - name: Build for publishing
+        run: |
+          mkdir -p docs/public
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e GOCACHE=/tmp/gocache -e GOPATH=/tmp/gopath \
+            -v "$PWD/docs:/src" "$HUGO_IMAGE:$HUGO_VERSION" --source /src --destination /src/public --cleanDestinationDir
+          test -f docs/public/docs/index.html
+
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: docs/public
+
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
