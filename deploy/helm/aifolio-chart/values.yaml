@@ -263,6 +263,10 @@ cluster:
 # sidecar's defaults; override them to match your Grafana.
 dashboards:
   enabled: true
+  # Where the ConfigMap lives: Grafana's sidecar often watches only its own
+  # namespace, so point this at it (e.g. monitoring) when the dashboards do
+  # not appear; the default is the release namespace.
+  namespace: ""
   label: grafana_dashboard
   labelValue: "1"
   folderAnnotation: grafana_folder

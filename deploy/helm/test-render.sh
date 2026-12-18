@@ -113,6 +113,10 @@ expect "rate limits" "$rout" 'AIFOLIO_TRUSTED_PROXIES: "10.42.0.0/16,192.0.2.10"
 expect "single" "$out" "name: aifolio-dashboard"
 expect "single" "$out" 'grafana_dashboard: "1"'
 expect "single" "$out" 'grafana_folder: "AIFolio"'
+rout=$(rendered -f examples/single.yaml --set dashboards.namespace=monitoring)
+expect "dashboards namespace" "$rout" 'namespace: "monitoring"'
+rout=$(rendered -f examples/single.yaml | awk '/^kind: ConfigMap/{f=0} /name: aifolio-dashboard/{f=1} f' | grep -c '^  namespace: "aifolio"')
+[ "$rout" = 1 ] && echo x >> "$passes" || { echo "FAIL: dashboards namespace — default is the release namespace" >&2; echo x >> "$fails"; }
 dash=$(rendered -f examples/single.yaml | awk '/^  aifolio.json: \|-/{f=1; next} f && /^[^ ]/{f=0} f' | sed 's/^    //')
 printf '%s\n' "$dash" | python3 -c 'import json,sys; d=json.load(sys.stdin); ps=[p for p in d["panels"] if "targets" in p]; assert len(ps) >= 10, len(ps); assert d["uid"] == "aifolio"' || { echo "FAIL: dashboard json does not parse or lost panels" >&2; echo x >> "$fails"; }
 rout=$(rendered -f examples/single.yaml --set dashboards.enabled=false)
