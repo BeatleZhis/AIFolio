@@ -182,15 +182,7 @@ CREATE TABLE IF NOT EXISTS heartbeats (
 	name TEXT PRIMARY KEY,
 	ts BIGINT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS rate_limits (
-	scope TEXT NOT NULL,
-	client TEXT NOT NULL,
-	window_start BIGINT NOT NULL,
-	count INTEGER NOT NULL DEFAULT 0,
-	PRIMARY KEY (scope, client)
-);
 `
-
 var migrations = []struct {
 	version int
 	stmts   []string
@@ -205,6 +197,19 @@ CREATE TABLE IF NOT EXISTS user_passwords (
 	failed_attempts INTEGER NOT NULL DEFAULT 0,
 	locked_until BIGINT NOT NULL DEFAULT 0,
 	updated_at BIGINT NOT NULL
+);
+`)},
+	// The rate limiter's counters. Added after the first installs: an existing
+	// database gets it from here, never from the first migration — a table put
+	// into `schema` is created only where the database was born after it (one
+	// deployment counted nothing and logged "no such table").
+	{3, splitStmts(`
+CREATE TABLE IF NOT EXISTS rate_limits (
+	scope TEXT NOT NULL,
+	client TEXT NOT NULL,
+	window_start BIGINT NOT NULL,
+	count INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (scope, client)
 );
 `)},
 }
