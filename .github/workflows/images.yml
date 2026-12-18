@@ -1,7 +1,12 @@
 # Publishes the service images to GitHub Packages (ghcr.io).
 #
-#   branches dev**      -> tag = commit hash        (integration images)
 #   tags vX.Y.Z on main -> tags X.Y.Z and latest    (releases)
+#
+# Branch builds publish nothing: a dev image per branch push left ~30 unused
+# versions in each package (nothing pulls them: the chart, the home install
+# and the compose stand all build or pull release tags), while the code checks
+# run on every branch through the go workflow. workflow_dispatch still builds
+# an image for the branch it is run on, tagged with the commit hash.
 #
 # Nothing is published before the code checks pass (the go workflow, reused)
 # and both images pass a smoke test on the runner.
@@ -9,7 +14,6 @@ name: images
 
 on:
   push:
-    branches: ["dev**"]
     tags: ["v*"]
     # Changes confined to these paths cannot change an image.
     paths-ignore:
