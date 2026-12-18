@@ -268,6 +268,16 @@ rout=$(rendered -f examples/single.yaml --set serviceMonitor.enabled=true)
 count "single monitors" "$rout" 1 ServiceMonitor
 refuse "single monitors" "$rout" "component: worker"
 refuse "single monitors" "$rout" "AIFOLIO_WORKER_LISTEN_ADDR"
+# VictoriaMetrics' operator gets the same endpoints as VMServiceScrape.
+rout=$(rendered -f examples/cluster.yaml --set vmServiceScrape.enabled=true)
+count "cluster vm scrapes" "$rout" 2 VMServiceScrape
+expect "cluster vm scrapes" "$rout" "name: aifolio-worker"
+expect "cluster vm scrapes" "$rout" "- port: metrics"
+rout=$(rendered -f examples/single.yaml --set vmServiceScrape.enabled=true)
+count "single vm scrapes" "$rout" 1 VMServiceScrape
+refuse "single vm scrapes" "$rout" "name: aifolio-worker"
+rout=$(rendered -f examples/single.yaml)
+refuse "vm scrapes off" "$rout" "VMServiceScrape"
 expect "cluster" "$out" "http://aifolio-api.aifolio.svc:8080"
 expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_SERVICE_ACCOUNT: "aifolio-build"'
 expect "cluster" "$out" "name: aifolio-pg-app"                       # the DSN comes from the cluster's own secret

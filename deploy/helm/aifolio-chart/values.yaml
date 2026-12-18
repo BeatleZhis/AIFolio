@@ -405,3 +405,11 @@ serviceMonitor:
   enabled: false
   interval: 30s
   labels: {}
+
+# The same for VictoriaMetrics' operator (VMServiceScrape for vmagent): the
+# worker's scrape is only rendered in cluster mode — in single mode one pod
+# exports everything.
+vmServiceScrape:
+  enabled: false
+  interval: 30s
+  labels: {}
