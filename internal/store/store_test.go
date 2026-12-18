@@ -460,3 +460,41 @@ func TestMaintenanceQueries(t *testing.T) {
 }
 
 func ptrTime(t time.Time) *time.Time { return &t }
+
+func TestRateLimitCounters(t *testing.T) {
+	st, _ := openTest(t)
+	tx(t, st, func(ctx context.Context, q *Q) error {
+		// Counting inside one window, restarting in the next.
+		for i, want := range []int{1, 2, 3} {
+			if n, err := q.HitRateLimit(ctx, "login", "ip:10.0.0.1", now); err != nil || n != want {
+				t.Fatalf("hit %d: %v %d, want %d", i, err, n, want)
+			}
+		}
+		// Scopes and clients are counted apart.
+		if n, err := q.HitRateLimit(ctx, "mcp", "ip:10.0.0.1", now); err != nil || n != 1 {
+			t.Fatalf("other scope: %v %d", err, n)
+		}
+		if n, err := q.HitRateLimit(ctx, "login", "ip:10.0.0.2", now); err != nil || n != 1 {
+			t.Fatalf("other client: %v %d", err, n)
+		}
+		next := now.Add(time.Minute)
+		if n, err := q.HitRateLimit(ctx, "login", "ip:10.0.0.1", next); err != nil || n != 1 {
+			t.Fatalf("next window: %v %d, want 1", err, n)
+		}
+		if n, err := q.HitRateLimit(ctx, "login", "ip:10.0.0.1", next); err != nil || n != 2 {
+			t.Fatalf("next window again: %v %d, want 2", err, n)
+		}
+		clients, err := q.CountRateLimitClients(ctx)
+		if err != nil || clients["login"] != 2 || clients["mcp"] != 1 {
+			t.Fatalf("clients: %v %v", clients, err)
+		}
+		// Only windows that ended are dropped.
+		if n, err := q.PurgeRateLimits(ctx, now.Add(time.Minute)); err != nil || n != 2 {
+			t.Fatalf("purge: %v %d, want 2", err, n)
+		}
+		if clients, err = q.CountRateLimitClients(ctx); err != nil || clients["login"] != 1 || clients["mcp"] != 0 {
+			t.Fatalf("clients after purge: %v %v", clients, err)
+		}
+		return nil
+	})
+}

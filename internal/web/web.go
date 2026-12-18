@@ -19,6 +19,7 @@ import (
 	"github.com/BeatleZhis/AIFolio/internal/auth"
 	"github.com/BeatleZhis/AIFolio/internal/config"
 	"github.com/BeatleZhis/AIFolio/internal/domain"
+	"github.com/BeatleZhis/AIFolio/internal/ratelimit"
 )
 
 type Deps struct {
@@ -31,6 +32,8 @@ type Deps struct {
 	DevLoginEmail string
 	// Onboard publishes the welcome document for a user; idempotent, may be nil.
 	Onboard func(ctx context.Context, userID string) error
+	// Limit bounds login attempts per client; nil means no limits.
+	Limit *ratelimit.Limiter
 }
 
 type Web struct {
@@ -97,6 +100,19 @@ func (w *Web) Register(mux *http.ServeMux) {
 				if err := w.d.Sessions.CheckCSRF(r); err != nil {
 					if _, ok := p.(auth.LoginFormProvider); ok {
 						w.loginPage(res, r, http.StatusForbidden, "Форма устарела. Откройте страницу входа заново.", p.Name())
+						return
+					}
+					w.fail(res, r, err)
+					return
+				}
+			}
+			// Credentials are tried here, so this is where guessing is bounded:
+			// per address, before the password is checked.
+			if w.d.Limit != nil {
+				if err := w.d.Limit.Allow(r.Context(), ratelimit.ScopeLogin, ratelimit.Key(nil, w.d.Limit.Client(r))); err != nil {
+					res.Header().Set("Retry-After", ratelimit.RetryAfter(err))
+					if _, ok := p.(auth.LoginFormProvider); ok {
+						w.loginPage(res, r, http.StatusTooManyRequests, "Слишком много попыток входа. Подождите и попробуйте снова.", p.Name())
 						return
 					}
 					w.fail(res, r, err)

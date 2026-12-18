@@ -182,6 +182,13 @@ CREATE TABLE IF NOT EXISTS heartbeats (
 	name TEXT PRIMARY KEY,
 	ts BIGINT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS rate_limits (
+	scope TEXT NOT NULL,
+	client TEXT NOT NULL,
+	window_start BIGINT NOT NULL,
+	count INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (scope, client)
+);
 `
 
 var migrations = []struct {

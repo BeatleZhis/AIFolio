@@ -1456,3 +1456,72 @@ func (h *harness) metricsBody() string {
 	_, _, body := h.do("GET", "/metrics", "", nil, nil)
 	return body
 }
+
+// Limits are per client per window, by surface: the login forms by address,
+// the MCP endpoint and the API by connection once authenticated, by address
+// otherwise. A client over the limit gets 429 with Retry-After; the metrics
+// show how many clients the limiter can tell apart.
+func TestRateLimits(t *testing.T) {
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.Auth.LoginProviders = []string{"password"}
+		c.RateLimit = config.RateLimitConfig{Window: time.Minute, Login: 2, MCP: 3, API: 2}
+	})
+	ctx := context.Background()
+	// Login: two attempts go through (and fail), the third is refused by the limiter.
+	b := h.browser()
+	_, _, page := h.send(b, "GET", "/login", nil)
+	csrf := hiddenValue(page, "_csrf")
+	for i := 0; i < 2; i++ {
+		if status, _, _ := h.send(b, "POST", "/login/password", url.Values{"email": {"x@example.com"}, "password": {"wrong"}, "_csrf": {csrf}}); status != http.StatusUnauthorized {
+			h.t.Fatalf("attempt %d: %d, want 401 (a refused login)", i, status)
+		}
+	}
+	status, head, page := h.send(b, "POST", "/login/password", url.Values{"email": {"x@example.com"}, "password": {"wrong"}, "_csrf": {csrf}})
+	if status != http.StatusTooManyRequests || head.Get("Retry-After") == "" || !strings.Contains(page, "Слишком много попыток") {
+		h.t.Fatalf("third attempt: %d retry-after=%q", status, head.Get("Retry-After"))
+	}
+	// MCP: three calls per connection, then 429 as JSON with Retry-After.
+	for i := 0; i < 3; i++ {
+		if status, _, _ := h.do("POST", "/mcp", h.token, map[string]any{"jsonrpc": "2.0", "id": i, "method": "tools/list"}, nil); status != http.StatusOK {
+			h.t.Fatalf("mcp call %d: %d", i, status)
+		}
+	}
+	status, head, body := h.do("POST", "/mcp", h.token, map[string]any{"jsonrpc": "2.0", "id": 9, "method": "tools/list"}, nil)
+	if status != http.StatusTooManyRequests || head.Get("Retry-After") == "" || !strings.Contains(body, `"rate_limited"`) {
+		h.t.Fatalf("mcp over the limit: %d retry-after=%q body=%s", status, head.Get("Retry-After"), body)
+	}
+	// Another connection of the same user has its own budget.
+	other, _, err := h.app.Accounts.CreatePAT(ctx, h.user.ID, "other", 24*time.Hour)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if status, _, _ := h.do("POST", "/mcp", other, map[string]any{"jsonrpc": "2.0", "id": 10, "method": "tools/list"}, nil); status != http.StatusOK {
+		h.t.Fatalf("another connection: %d, want 200", status)
+	}
+	// The API is a surface of its own.
+	for i := 0; i < 2; i++ {
+		if status, _, _ := h.do("GET", "/api/v1/artifacts", h.token, nil, nil); status != http.StatusOK {
+			h.t.Fatalf("api call %d: %d", i, status)
+		}
+	}
+	if status, head, _ := h.do("GET", "/api/v1/artifacts", h.token, nil, nil); status != http.StatusTooManyRequests || head.Get("Retry-After") == "" {
+		h.t.Fatalf("api over the limit: %d", status)
+	}
+	// Without a token the requests are 401 — and counted by address, so
+	// guessing tokens is bounded too.
+	for i := 0; i < 3; i++ {
+		if status, _, _ := h.do("POST", "/mcp", "", map[string]any{"jsonrpc": "2.0", "id": i, "method": "tools/list"}, nil); status != http.StatusUnauthorized {
+			h.t.Fatalf("anonymous mcp call %d: %d, want 401", i, status)
+		}
+	}
+	if status, _, _ := h.do("POST", "/mcp", "", map[string]any{"jsonrpc": "2.0", "id": 9, "method": "tools/list"}, nil); status != http.StatusTooManyRequests {
+		h.t.Fatalf("anonymous mcp over the limit: %d, want 429", status)
+	}
+	// The metrics show the clients the limiter tracks per scope.
+	_, _, metrics := h.do("GET", "/metrics", "", nil, nil)
+	for _, want := range []string{`aifolio_ratelimit_clients{scope="login"} 1`, `aifolio_ratelimit_clients{scope="mcp"} 3`, `aifolio_ratelimit_clients{scope="api"} 1`} {
+		if !strings.Contains(metrics, want) {
+			h.t.Fatalf("metrics lack %s", want)
+		}
+	}
+}

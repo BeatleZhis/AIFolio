@@ -31,7 +31,7 @@ func mustContain(t *testing.T, body string, wants ...string) {
 
 func TestRecorderExposesTheServiceMetrics(t *testing.T) {
 	state := QueueState{Queued: 2, Running: 1, OldestQueuedAge: 42}
-	r := New(func(context.Context) (QueueState, error) { return state, nil })
+	r := New(func(context.Context) (QueueState, error) { return state, nil }, nil)
 	r.RenderDone("succeeded", 3*time.Second)
 	r.RenderDone("failed", 90*time.Second)
 	r.Published(123456)
@@ -71,12 +71,12 @@ func TestRecorderExposesTheServiceMetrics(t *testing.T) {
 }
 
 func TestRecorderWithoutQueueOrFailingQuery(t *testing.T) {
-	r := New(nil)
+	r := New(nil, nil)
 	body := scrape(t, r.Handler())
 	if !strings.Contains(body, "aifolio_builds_queued NaN") {
 		t.Fatalf("without a queue query the gauge is NaN:\n%s", body)
 	}
-	r = New(func(context.Context) (QueueState, error) { return QueueState{}, errors.New("down") })
+	r = New(func(context.Context) (QueueState, error) { return QueueState{}, errors.New("down") }, nil)
 	if body = scrape(t, r.Handler()); !strings.Contains(body, "aifolio_builds_running NaN") {
 		t.Fatalf("a failed query is NaN, not a stale number:\n%s", body)
 	}
@@ -102,7 +102,7 @@ func TestSurface(t *testing.T) {
 }
 
 func TestMiddlewareCountsEveryResponse(t *testing.T) {
-	r := New(nil)
+	r := New(nil, nil)
 	h := r.Middleware(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch req.URL.Path {
 		case "/api/boom":

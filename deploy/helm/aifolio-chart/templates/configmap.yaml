@@ -32,6 +32,12 @@
 {{- $rg := list -}}
 {{- range $g, $r := .Values.auth.ldap.roleGroups -}}{{ $rg = append $rg (printf "%s=%s" $g $r) -}}{{- end -}}
 {{- with $rg -}}{{ $_ := set $cfg "AIFOLIO_LDAP_ROLE_GROUPS" (join "," .) -}}{{- end -}}
+{{- $rl := .Values.rateLimit -}}
+{{- $_ := set $cfg "AIFOLIO_RATELIMIT_WINDOW" ($rl.window | toString) -}}
+{{- $_ := set $cfg "AIFOLIO_RATELIMIT_LOGIN" ($rl.login | toString) -}}
+{{- $_ := set $cfg "AIFOLIO_RATELIMIT_MCP" ($rl.mcp | toString) -}}
+{{- $_ := set $cfg "AIFOLIO_RATELIMIT_API" ($rl.api | toString) -}}
+{{- with $rl.trustedProxies -}}{{ $_ := set $cfg "AIFOLIO_TRUSTED_PROXIES" (join "," .) -}}{{- end -}}
 {{- $r := .Values.retention -}}
 {{- $_ := set $cfg "AIFOLIO_RETENTION_INTERVAL" ($r.interval | toString) -}}
 {{- $_ := set $cfg "AIFOLIO_RETENTION_FAILED_BUILDS" ($r.failedBuilds | toString) -}}

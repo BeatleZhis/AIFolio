@@ -1,0 +1,10 @@
+# The evaluation stand scrapes the API's /metrics and the worker's own one.
+scrape_configs:
+  - job_name: aifolio-api
+    scrape_interval: 5s
+    static_configs:
+      - targets: ["api:8080"]
+  - job_name: aifolio-worker
+    scrape_interval: 5s
+    static_configs:
+      - targets: ["worker:9090"]

@@ -89,11 +89,11 @@ for f in examples/*.yaml; do helm lint "$chart" -f "$f"; done
 
 echo "== single (default): one pod, one volume, no secrets needed =="
 out=$(rendered)
-counts "single" "$out" Deployment:1 PersistentVolumeClaim:1 Service:1 ConfigMap:1 NetworkPolicy:1
+counts "single" "$out" Deployment:1 PersistentVolumeClaim:1 Service:1 ConfigMap:2 NetworkPolicy:1
 for kind in ExternalSecret Cluster Role RoleBinding ServiceAccount Ingress HTTPRoute Gateway PodDisruptionBudget ServiceMonitor; do
   refuse "single" "$out" "kind: $kind"
 done
-expect "single" "$out" "image: ghcr.io/beatlezhis/aifolio-renderer:0.1.26"
+expect "single" "$out" "image: ghcr.io/beatlezhis/aifolio-renderer:0.1.27"
 # The maintenance pass is configured from values in both modes.
 expect "single" "$out" 'AIFOLIO_RETENTION_INTERVAL: "1h"'
 expect "single" "$out" 'AIFOLIO_RETENTION_CLOSED_ARTIFACTS: "720h"'
@@ -101,7 +101,23 @@ expect "single" "$out" 'AIFOLIO_RETENTION_ORPHAN_GRACE: "1h"'
 rout=$(rendered -f examples/single.yaml --set retention.interval=0 --set retention.failedBuilds=0)
 expect "retention off" "$rout" 'AIFOLIO_RETENTION_INTERVAL: "0"'
 expect "retention off" "$rout" 'AIFOLIO_RETENTION_FAILED_BUILDS: "0"'
-refuse "single" "$out" "image: ghcr.io/beatlezhis/aifolio:0.1.26"      # the single pod needs Quarto
+# Rate limits come from values; trusted proxies only when listed.
+expect "single" "$out" 'AIFOLIO_RATELIMIT_LOGIN: "0"'
+refuse "single" "$out" 'AIFOLIO_TRUSTED_PROXIES: "'
+rout=$(rendered -f examples/single.yaml --set rateLimit.login=10 --set rateLimit.mcp=120 --set 'rateLimit.trustedProxies={10.42.0.0/16,192.0.2.10}')
+expect "rate limits" "$rout" 'AIFOLIO_RATELIMIT_LOGIN: "10"'
+expect "rate limits" "$rout" 'AIFOLIO_RATELIMIT_MCP: "120"'
+expect "rate limits" "$rout" 'AIFOLIO_TRUSTED_PROXIES: "10.42.0.0/16,192.0.2.10"'
+# The Grafana dashboard ships as a ConfigMap the sidecar picks up by label;
+# its JSON must parse, and it is switched off as a whole.
+expect "single" "$out" "name: aifolio-dashboard"
+expect "single" "$out" 'grafana_dashboard: "1"'
+expect "single" "$out" 'grafana_folder: "AIFolio"'
+dash=$(rendered -f examples/single.yaml | awk '/^  aifolio.json: \|-/{f=1; next} f && /^[^ ]/{f=0} f' | sed 's/^    //')
+printf '%s\n' "$dash" | python3 -c 'import json,sys; d=json.load(sys.stdin); ps=[p for p in d["panels"] if "targets" in p]; assert len(ps) >= 10, len(ps); assert d["uid"] == "aifolio"' || { echo "FAIL: dashboard json does not parse or lost panels" >&2; echo x >> "$fails"; }
+rout=$(rendered -f examples/single.yaml --set dashboards.enabled=false)
+refuse "dashboards off" "$rout" "aifolio.json"
+refuse "single" "$out" "image: ghcr.io/beatlezhis/aifolio:0.1.27"      # the single pod needs Quarto
 expect "single" "$out" 'args: ["serve", "--worker"]'
 expect "single" "$out" 'command: ["/usr/local/bin/aifolio"]'       # skips the renderer image's network-cutting ENTRYPOINT
 expect "single" "$out" 'AIFOLIO_BUILD_EXECUTOR: "local"'
@@ -238,8 +254,8 @@ expect "cluster" "$out" 'args: ["serve"]'
 refuse "cluster" "$out" "command:"                                    # the runtime image's ENTRYPOINT serves as is
 refuse "cluster" "$out" '"--worker"'
 expect "cluster" "$out" 'AIFOLIO_BUILD_EXECUTOR: "k8sjob"'
-expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_TRANSFER_IMAGE: "ghcr.io/beatlezhis/aifolio:0.1.26"'
-expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_RENDERER_IMAGE: "ghcr.io/beatlezhis/aifolio-renderer:0.1.26"'
+expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_TRANSFER_IMAGE: "ghcr.io/beatlezhis/aifolio:0.1.27"'
+expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_RENDERER_IMAGE: "ghcr.io/beatlezhis/aifolio-renderer:0.1.27"'
 # The worker exports its own /metrics: port, env, service and ServiceMonitor.
 expect "cluster" "$out" 'AIFOLIO_WORKER_LISTEN_ADDR: ":9090"'
 expect "cluster" "$out" "containerPort: 9090"

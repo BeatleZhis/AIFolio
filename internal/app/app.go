@@ -16,6 +16,7 @@ import (
 	"github.com/BeatleZhis/AIFolio/internal/domain"
 	"github.com/BeatleZhis/AIFolio/internal/maintenance"
 	"github.com/BeatleZhis/AIFolio/internal/metrics"
+	"github.com/BeatleZhis/AIFolio/internal/ratelimit"
 
 	"github.com/BeatleZhis/AIFolio/internal/accounts"
 	"github.com/BeatleZhis/AIFolio/internal/api"
@@ -60,6 +61,9 @@ type App struct {
 	// Metrics is the service's Prometheus recorder; it feeds GET /metrics and
 	// hears of finished renders and published pages.
 	Metrics *metrics.Recorder
+	// Limiter bounds requests per client on the login, the MCP endpoint and
+	// the API; nil when every limit is 0.
+	Limiter *ratelimit.Limiter
 }
 
 // Open connects to storage, applies migrations and builds every component.
@@ -90,7 +94,13 @@ func Open(ctx context.Context, o Options) (*App, error) {
 	if a.now == nil {
 		a.now = time.Now
 	}
-	a.Metrics = metrics.New(a.queueState)
+	a.Metrics = metrics.New(a.queueState, a.limiterClients)
+	if !cfg.RateLimit.Disabled() {
+		a.Limiter, err = ratelimit.New(st, ratelimit.Config{Window: cfg.RateLimit.Window, Login: cfg.RateLimit.Login, MCP: cfg.RateLimit.MCP, API: cfg.RateLimit.API}, cfg.RateLimit.TrustedProxies, a.now)
+		if err != nil {
+			return nil, err
+		}
+	}
 	a.Svc = artifacts.New(artifacts.Deps{Store: st, Bodies: bodies, Limits: cfg.Limits, BaseURL: cfg.ReaderURL(),
 		TransferSecret: cfg.TransferSecret, TotalDeadline: cfg.Build.TotalDeadline, Now: o.Now, Metrics: a.Metrics})
 	a.Accounts = accounts.New(accounts.Deps{Store: st, AdminEmails: cfg.Auth.AdminEmails, AllowSignup: cfg.Auth.OIDC.AllowSignup, Now: o.Now})
@@ -197,8 +207,8 @@ func (a *App) Handler(ready func() error) http.Handler {
 	mux := http.NewServeMux()
 	mcp := mcpserver.New(mcpserver.Deps{Svc: a.Svc, Base: cfg.PublicBaseURL, Version: a.version,
 		MaxBody: cfg.Limits.MaxSourceBytes*2 + (1 << 20)})
-	api.New(api.Deps{Cfg: cfg, Svc: a.Svc, Verifiers: a.Verifiers, MCP: mcp, OAuthIssuer: a.OAuthIssuer, OAuthScopes: cfg.Auth.OIDC.Scopes, Metrics: a.Metrics.Handler()}).Register(mux, ready)
-	dashboard, err := web.New(web.Deps{Cfg: cfg, Svc: a.Svc, Accounts: a.Accounts, Sessions: a.Sessions, Providers: a.Providers, DevLoginEmail: cfg.Auth.DevLoginEmail, Onboard: a.onboard})
+	api.New(api.Deps{Cfg: cfg, Svc: a.Svc, Verifiers: a.Verifiers, MCP: mcp, OAuthIssuer: a.OAuthIssuer, OAuthScopes: cfg.Auth.OIDC.Scopes, Metrics: a.Metrics.Handler(), Limit: a.Limiter}).Register(mux, ready)
+	dashboard, err := web.New(web.Deps{Limit: a.Limiter, Cfg: cfg, Svc: a.Svc, Accounts: a.Accounts, Sessions: a.Sessions, Providers: a.Providers, DevLoginEmail: cfg.Auth.DevLoginEmail, Onboard: a.onboard})
 	if err != nil {
 		panic(err)
 	}
@@ -262,8 +272,23 @@ func (a *App) Janitor() *maintenance.Janitor {
 	if a.Cfg.Retention.Interval <= 0 {
 		return nil
 	}
+	r := a.Cfg.Retention
+	cfg := maintenance.Config{Interval: r.Interval, FailedBuilds: r.FailedBuilds, ClosedArtifacts: r.ClosedArtifacts, OrphanGrace: r.OrphanGrace}
+	if a.Limiter != nil {
+		cfg.RateLimitWindow = a.Cfg.RateLimit.Window
+	}
 	return maintenance.New(maintenance.Deps{Store: a.Store, Bodies: a.blobs,
-		Retention: maintenance.Config(a.Cfg.Retention), Log: slog.Default().With("component", "maintenance")})
+		Retention: cfg, Log: slog.Default().With("component", "maintenance")})
+}
+
+// limiterClients is how many clients the rate limiter tracks, per scope: with
+// limits on and one client behind a proxy, a count that never rises above one
+// means the proxy is not in AIFOLIO_TRUSTED_PROXIES and everybody shares a budget.
+func (a *App) limiterClients(ctx context.Context) map[string]int64 {
+	if a.Limiter == nil {
+		return nil
+	}
+	return a.Limiter.Clients(ctx)
 }
 
 // Worker returns a worker using the configured executor.

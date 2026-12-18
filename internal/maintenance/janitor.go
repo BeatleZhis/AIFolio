@@ -31,6 +31,9 @@ type Config struct {
 	// deleted: an upload in progress is unreferenced until its build row
 	// refers to it.
 	OrphanGrace time.Duration
+	// RateLimitWindow is the rate limiter's window; the pass drops the counter
+	// rows of windows that ended. 0 leaves them alone.
+	RateLimitWindow time.Duration
 }
 
 // batchSize bounds one pass's work on each rule; what is left waits for the
@@ -54,6 +57,8 @@ type Report struct {
 	BuildsCleared    int
 	ArtifactsDeleted int
 	OrphansDeleted   int
+	// RateWindows is the expired rate-limit windows dropped.
+	RateWindows int64
 	// BytesReturned is the quota given back to the owners.
 	BytesReturned int64
 	// Problems are bodies that could not be deleted; they stay as orphans and
@@ -109,7 +114,7 @@ func (j *Janitor) Run(ctx context.Context) (Report, error) {
 	}
 	j.d.Log.InfoContext(ctx, "maintenance pass", "builds_cleared", rep.BuildsCleared,
 		"artifacts_deleted", rep.ArtifactsDeleted, "orphans_deleted", rep.OrphansDeleted,
-		"bytes_returned", rep.BytesReturned, "problems", len(rep.Problems))
+		"rate_windows", rep.RateWindows, "bytes_returned", rep.BytesReturned, "problems", len(rep.Problems))
 	return rep, nil
 }
 
@@ -174,6 +179,13 @@ func (j *Janitor) forget(ctx context.Context, now time.Time, rep *Report) ([]str
 			}
 			rep.BytesReturned += freed
 			rep.ArtifactsDeleted++
+		}
+		if r.RateLimitWindow > 0 {
+			if n, err := q.PurgeRateLimits(ctx, now.Add(-r.RateLimitWindow)); err != nil {
+				return err
+			} else {
+				rep.RateWindows = n
+			}
 		}
 		return nil
 	})

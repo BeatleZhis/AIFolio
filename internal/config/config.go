@@ -37,7 +37,21 @@ type Config struct {
 	Limits    domain.Limits
 	Build     BuildConfig
 	Retention RetentionConfig
+	RateLimit RateLimitConfig
 	Auth      AuthConfig
+}
+
+// Disabled reports whether every limit is 0.
+func (c RateLimitConfig) Disabled() bool { return c.Login <= 0 && c.MCP <= 0 && c.API <= 0 }
+
+// RateLimitConfig bounds requests per client per window, by surface; 0 leaves
+// a surface alone. Behind a proxy the client is the address the proxy
+// recorded, but only for proxies in TrustedProxies: with none, every request
+// through the proxy is one client.
+type RateLimitConfig struct {
+	Window          time.Duration
+	Login, MCP, API int
+	TrustedProxies  []string
 }
 
 // RetentionConfig is the maintenance pass of the worker: how often it runs
@@ -312,6 +326,13 @@ func Load() (*Config, error) {
 		ClosedArtifacts: p.duration("RETENTION_CLOSED_ARTIFACTS", 30*24*time.Hour),
 		OrphanGrace:     p.duration("RETENTION_ORPHAN_GRACE", time.Hour),
 	}
+	c.RateLimit = RateLimitConfig{
+		Window:         p.duration("RATELIMIT_WINDOW", time.Minute),
+		Login:          int(p.integer("RATELIMIT_LOGIN", 0)),
+		MCP:            int(p.integer("RATELIMIT_MCP", 0)),
+		API:            int(p.integer("RATELIMIT_API", 0)),
+		TrustedProxies: list("TRUSTED_PROXIES"),
+	}
 	c.Auth = AuthConfig{
 		SessionSecret:          str("AUTH_SESSION_SECRET", ""),
 		DevLoginEmail:          str("DEV_LOGIN_EMAIL", ""),
@@ -392,6 +413,15 @@ func (c *Config) Validate(role string) error {
 	need(c.Retention.FailedBuilds >= 0, "AIFOLIO_RETENTION_FAILED_BUILDS must not be negative")
 	need(c.Retention.ClosedArtifacts > 0, "AIFOLIO_RETENTION_CLOSED_ARTIFACTS must be positive")
 	need(c.Retention.OrphanGrace > 0, "AIFOLIO_RETENTION_ORPHAN_GRACE must be positive")
+	need(c.RateLimit.Disabled() || c.RateLimit.Window > 0, "AIFOLIO_RATELIMIT_WINDOW must be positive when a limit is set")
+	need(c.RateLimit.Login >= 0 && c.RateLimit.MCP >= 0 && c.RateLimit.API >= 0, "AIFOLIO_RATELIMIT_LOGIN, _MCP and _API must not be negative")
+	for _, p := range c.RateLimit.TrustedProxies {
+		if !strings.Contains(p, "/") {
+			p += "/32"
+		}
+		_, _, err := net.ParseCIDR(p)
+		need(err == nil, "AIFOLIO_TRUSTED_PROXIES must list networks (CIDR or address)")
+	}
 	need(c.Build.MaxRunning > 0, "AIFOLIO_BUILD_MAX_RUNNING must be positive")
 	switch c.Build.Executor {
 	case "local", "k8sjob":

@@ -20,6 +20,7 @@ import (
 	"github.com/BeatleZhis/AIFolio/internal/auth"
 	"github.com/BeatleZhis/AIFolio/internal/config"
 	"github.com/BeatleZhis/AIFolio/internal/domain"
+	"github.com/BeatleZhis/AIFolio/internal/ratelimit"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
@@ -33,6 +34,9 @@ type Deps struct {
 	OAuthScopes []string
 	// Metrics serves GET /metrics; nil falls back to the default registry.
 	Metrics http.Handler
+	// Limit bounds requests per client on the MCP endpoint and the API; nil
+	// means no limits.
+	Limit *ratelimit.Limiter
 }
 
 type API struct{ d Deps }
@@ -68,15 +72,15 @@ func (a *API) Register(mux *http.ServeMux, ready func() error) {
 	mux.Handle("POST /mcp", a.authenticated(a.d.MCP))
 	mux.Handle("POST /mcp/", a.authenticated(a.d.MCP))
 
-	mux.Handle("POST /api/v1/artifacts", a.authenticatedFunc(a.publish))
-	mux.Handle("PUT /api/v1/artifacts/{id}", a.authenticatedFunc(a.update))
-	mux.Handle("GET /api/v1/artifacts", a.authenticatedFunc(a.list))
-	mux.Handle("GET /api/v1/artifacts/{id}", a.authenticatedFunc(a.get))
-	mux.Handle("GET /api/v1/artifacts/{id}/revisions", a.authenticatedFunc(a.revisions))
-	mux.Handle("POST /api/v1/artifacts/{id}/rollback", a.authenticatedFunc(a.rollback))
-	mux.Handle("POST /api/v1/artifacts/{id}/restore", a.authenticatedFunc(a.restore))
-	mux.Handle("DELETE /api/v1/artifacts/{id}", a.authenticatedFunc(a.remove))
-	mux.Handle("GET /api/v1/builds/{id}", a.authenticatedFunc(a.build))
+	mux.Handle("POST /api/v1/artifacts", a.authenticatedFunc(ratelimit.ScopeAPI, a.publish))
+	mux.Handle("PUT /api/v1/artifacts/{id}", a.authenticatedFunc(ratelimit.ScopeAPI, a.update))
+	mux.Handle("GET /api/v1/artifacts", a.authenticatedFunc(ratelimit.ScopeAPI, a.list))
+	mux.Handle("GET /api/v1/artifacts/{id}", a.authenticatedFunc(ratelimit.ScopeAPI, a.get))
+	mux.Handle("GET /api/v1/artifacts/{id}/revisions", a.authenticatedFunc(ratelimit.ScopeAPI, a.revisions))
+	mux.Handle("POST /api/v1/artifacts/{id}/rollback", a.authenticatedFunc(ratelimit.ScopeAPI, a.rollback))
+	mux.Handle("POST /api/v1/artifacts/{id}/restore", a.authenticatedFunc(ratelimit.ScopeAPI, a.restore))
+	mux.Handle("DELETE /api/v1/artifacts/{id}", a.authenticatedFunc(ratelimit.ScopeAPI, a.remove))
+	mux.Handle("GET /api/v1/builds/{id}", a.authenticatedFunc(ratelimit.ScopeAPI, a.build))
 
 	// Transfer endpoints: capability tokens, never agent or user credentials.
 	mux.HandleFunc("GET /internal/builds/{id}/source", a.transferSource)
@@ -84,25 +88,37 @@ func (a *API) Register(mux *http.ServeMux, ready func() error) {
 	mux.HandleFunc("POST /internal/builds/{id}/error", a.transferError)
 }
 
-// authenticated resolves the bearer token into a principal before handing over.
+// authenticated resolves the bearer token into a principal before handing the
+// request to the MCP endpoint.
 func (a *API) authenticated(next http.Handler) http.Handler {
-	return a.authenticatedFunc(func(w http.ResponseWriter, r *http.Request) {
+	return a.authenticatedFunc(ratelimit.ScopeMCP, func(w http.ResponseWriter, r *http.Request) {
 		next.ServeHTTP(w, r)
 	})
 }
 
-func (a *API) authenticatedFunc(next http.HandlerFunc) http.Handler {
+// authenticatedFunc is the same for the HTTP API.
+func (a *API) authenticatedFunc(scope string, next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		token, ok := auth.BearerToken(r)
-		if !ok || a.d.Verifiers == nil {
-			a.unauthorized(w)
-			return
-		}
-		p, err := a.d.Verifiers.Verify(r.Context(), token)
-		if err != nil || p == nil {
-			if err != nil && !errors.Is(err, auth.ErrUnauthorized) {
-				slog.ErrorContext(r.Context(), "token verification failed", "err", err)
+		var p *auth.Principal
+		if token, ok := auth.BearerToken(r); ok && a.d.Verifiers != nil {
+			var err error
+			p, err = a.d.Verifiers.Verify(r.Context(), token)
+			if err != nil {
+				if !errors.Is(err, auth.ErrUnauthorized) {
+					slog.ErrorContext(r.Context(), "token verification failed", "err", err)
+				}
+				p = nil
 			}
+		}
+		// Every request counts, token or not: guessing tokens is bounded too.
+		// An authenticated client is counted by its connection, the rest by address.
+		if a.d.Limit != nil {
+			if err := a.d.Limit.Allow(r.Context(), scope, ratelimit.Key(p, a.d.Limit.Client(r))); err != nil {
+				writeError(w, r, err)
+				return
+			}
+		}
+		if p == nil {
 			a.unauthorized(w)
 			return
 		}
