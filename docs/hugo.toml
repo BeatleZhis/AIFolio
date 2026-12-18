@@ -1,0 +1,35 @@
+# Documentation site: sources in this directory, built with Hugo (the site is
+# published from CI — see .github/workflows/docs.yml). Theme as a Hugo module:
+# no copy of the theme in the repository, pinned in go.mod.
+baseURL = "https://beatlezhis.github.io/AIFolio/"
+title = "AIFolio"
+locale = "ru"
+defaultContentLanguage = "ru"
+enableGitInfo = false
+disablePathToLower = true
+
+[pagination]
+  pagerSize = 20
+
+[params]
+  BookTheme = "auto"
+  BookToC = true
+  BookSection = "docs"
+  BookSearch = true
+  BookComments = false
+  BookRepo = "https://github.com/BeatleZhis/AIFolio"
+  BookCommitPath = "commit"
+  BookEditPath = "edit/main/docs/content/docs"
+  BookDateFormat = "2 January 2006"
+  description = "Документация AIFolio: публикация документов ИИ через MCP, установка, эксплуатация"
+
+[module]
+  [[module.imports]]
+    path = "github.com/alex-shpak/hugo-book"
+
+[markup]
+  [markup.goldmark.renderer]
+    unsafe = false
+  [markup.highlight]
+    style = "tokyonight"
+    lineNos = false

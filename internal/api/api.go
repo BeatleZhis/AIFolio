@@ -424,7 +424,7 @@ func (a *API) restore(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	info, err := a.d.Svc.Restore(r.Context(), p, r.PathValue("id"), versionOf(r), 30*24*time.Hour)
+	info, err := a.d.Svc.Restore(r.Context(), p, r.PathValue("id"), versionOf(r), a.d.Cfg.Retention.ClosedArtifacts)
 	a.answerMutation(w, r, info, err)
 }
 
