@@ -93,7 +93,16 @@ func (a *Accounts) Provision(ctx context.Context, id auth.Identity) (*domain.Use
 			user.ID = id2
 		}
 		user.Roles = mergeRoles(user.Roles, roles)
-		return q.LinkIdentity(ctx, id.Issuer, id.Subject, user.ID, now)
+		if err := q.LinkIdentity(ctx, id.Issuer, id.Subject, user.ID, now); err != nil {
+			return err
+		}
+		// The login is logged with the identity it established; nothing about
+		// the credentials goes in.
+		via := id.Via
+		if via == "" {
+			via = id.Issuer
+		}
+		return q.InsertAudit(ctx, &domain.AuditEntry{ID: domain.NewID(), AccountID: user.ID, Via: via, Action: domain.AuditLogin, At: now})
 	})
 	if err != nil {
 		return nil, err
@@ -113,8 +122,10 @@ func mergeRoles(base, extra []domain.Role) []domain.Role {
 	return out
 }
 
-// CreatePAT issues a personal token; only its hash is stored.
-func (a *Accounts) CreatePAT(ctx context.Context, userID, label string, ttl time.Duration) (string, *domain.Connection, error) {
+// CreatePAT issues a personal token; only its hash is stored. The issue is
+// logged for the account, with the label and never the value; via names how
+// the request came (session, cli).
+func (a *Accounts) CreatePAT(ctx context.Context, userID, label string, ttl time.Duration, via string) (string, *domain.Connection, error) {
 	label = clip(strings.TrimSpace(label), 100)
 	if label == "" {
 		return "", nil, domain.Badf("label (1..100 characters) is required")
@@ -133,7 +144,10 @@ func (a *Accounts) CreatePAT(ctx context.Context, userID, label string, ttl time
 	expires := now.Add(ttl)
 	conn := &domain.Connection{ID: domain.NewID(), UserID: userID, Kind: domain.ConnectionPAT, Label: label, TokenHash: &hash, CreatedAt: now, ExpiresAt: &expires}
 	if err := a.d.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
-		return q.InsertConnection(ctx, conn)
+		if err := q.InsertConnection(ctx, conn); err != nil {
+			return err
+		}
+		return q.InsertAudit(ctx, &domain.AuditEntry{ID: domain.NewID(), AccountID: userID, Via: via, Action: domain.AuditTokenCreate, TargetID: conn.ID, Detail: label, At: now})
 	}); err != nil {
 		return "", nil, err
 	}
@@ -151,8 +165,9 @@ func (a *Accounts) ListConnections(ctx context.Context, userID string) ([]domain
 	return out, err
 }
 
-// RevokeConnection retires a connection of the user.
-func (a *Accounts) RevokeConnection(ctx context.Context, userID, id string) error {
+// RevokeConnection retires a connection of the user. The first revocation is
+// logged; a repeated one changes nothing and is not logged again.
+func (a *Accounts) RevokeConnection(ctx context.Context, userID, id, via string) error {
 	return a.d.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
 		conn, err := q.GetConnection(ctx, id)
 		if err != nil {
@@ -161,8 +176,39 @@ func (a *Accounts) RevokeConnection(ctx context.Context, userID, id string) erro
 		if conn.UserID != userID {
 			return domain.NotFound("connection")
 		}
-		return q.RevokeConnection(ctx, id, a.now())
+		now := a.now()
+		if err := q.RevokeConnection(ctx, id, now); err != nil {
+			return err
+		}
+		if conn.RevokedAt != nil {
+			return nil
+		}
+		return q.InsertAudit(ctx, &domain.AuditEntry{ID: domain.NewID(), AccountID: userID, Via: via, Action: domain.AuditTokenRevoke, TargetID: id, Detail: conn.Label, At: now})
 	})
+}
+
+// RecordLogin logs a login that established no database row of its own (the
+// loopback dev login).
+func (a *Accounts) RecordLogin(ctx context.Context, userID, via string) error {
+	return a.d.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
+		return q.InsertAudit(ctx, &domain.AuditEntry{ID: domain.NewID(), AccountID: userID, Via: via, Action: domain.AuditLogin, At: a.now()})
+	})
+}
+
+// Audit returns the account's entries, newest first, and how many there are
+// for the filter. An empty action means every action.
+func (a *Accounts) Audit(ctx context.Context, userID string, action domain.AuditAction, limit, offset int) ([]domain.AuditEntry, int, error) {
+	var out []domain.AuditEntry
+	var total int
+	err := a.d.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
+		var err error
+		if out, err = q.ListAudit(ctx, userID, action, limit, offset); err != nil {
+			return err
+		}
+		total, err = q.CountAudit(ctx, userID, action)
+		return err
+	})
+	return out, total, err
 }
 
 // OAuthConnection finds or creates the connection standing for an OAuth client.

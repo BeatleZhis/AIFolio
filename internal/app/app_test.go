@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"github.com/BeatleZhis/AIFolio/internal/auth/password"
 	"io"
 	"log/slog"
@@ -100,7 +101,7 @@ func newHarnessClock(t *testing.T, mutate func(*config.Config), now func() time.
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, _, err := a.Accounts.CreatePAT(ctx, user.ID, "codex", 24*time.Hour)
+	token, _, err := a.Accounts.CreatePAT(ctx, user.ID, "codex", 24*time.Hour, "cli")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1023,6 +1024,184 @@ func TestClosedLinkCanBeRestoredFromTheDashboard(t *testing.T) {
 	}
 }
 
+// Every state change leaves an audit entry in the transaction that made it; a
+// refused change leaves none; nothing secret is written; the dashboard shows
+// the account's entries with an action filter (#9).
+func TestAuditLogRecordsActions(t *testing.T) {
+	const secret = "audit horse battery staple"
+	h := newHarnessWith(t, func(c *config.Config) {
+		c.Auth.LoginProviders = []string{"password"}
+		c.Retention.Audit = 90 * 24 * time.Hour
+	})
+	ctx := context.Background()
+	auditCount := func(action domain.AuditAction) int {
+		h.t.Helper()
+		_, n, err := h.app.Accounts.Audit(ctx, h.user.ID, action, 200, 0)
+		if err != nil {
+			h.t.Fatal(err)
+		}
+		return n
+	}
+	// The harness itself issued one token through the CLI: it is logged too.
+	base := auditCount("")
+	if n := auditCount(domain.AuditClose); n != 0 {
+		h.t.Fatalf("a fresh account has %d closed links", n)
+	}
+	publish := func(key, content string) published {
+		res, rpcErr := h.tool("publish_artifact", h.publishArgs(key, content))
+		if rpcErr != nil {
+			h.t.Fatal(rpcErr)
+		}
+		return h.decode(res)
+	}
+	// Two revisions, so there is something to roll back to.
+	first := publish("audit-1", "# One\n\nText.\n")
+	h.settle(first.Build.BuildID)
+	second := publish("audit-2", "# Two\n\nText.\n")
+	if got := h.settle(second.Build.BuildID); got.Status != domain.BuildSucceeded {
+		h.t.Fatalf("second build: %s", got.Status)
+	}
+	id := first.Artifact.ArtifactID
+	if n := auditCount(""); n != base {
+		h.t.Fatalf("publishing is not an audited change: %d", n)
+	}
+	b := h.browser()
+	rec := httptest.NewRecorder()
+	h.app.Sessions.Start(rec, httptest.NewRequest("GET", "/", nil), h.user.ID)
+	b.Jar.SetCookies(u(h.server.URL), rec.Result().Cookies())
+	status, _, page := h.send(b, "GET", "/dashboard/artifacts/"+id, nil)
+	csrf := hiddenValue(page, "_csrf")
+	version := hiddenValue(page, "version")
+	if status != http.StatusOK || csrf == "" {
+		h.t.Fatalf("detail page: %d", status)
+	}
+	// A refused change (stale version) is not an action: nothing is logged.
+	if status, _, _ = h.send(b, "POST", "/dashboard/artifacts/"+id+"/delete", url.Values{"_csrf": {csrf}, "version": {"99"}}); status == http.StatusSeeOther {
+		h.t.Fatal("a stale version deleted the artifact")
+	}
+	if n := auditCount(domain.AuditClose); n != 0 {
+		h.t.Fatalf("a refused deletion was logged: %d", n)
+	}
+	if status, _, _ = h.send(b, "POST", "/dashboard/artifacts/"+id+"/delete", url.Values{"_csrf": {csrf}, "version": {version}}); status != http.StatusSeeOther {
+		h.t.Fatalf("delete: %d", status)
+	}
+	if status, _, page = h.send(b, "GET", "/dashboard/artifacts/"+id, nil); status != http.StatusOK {
+		h.t.Fatalf("closed detail: %d", status)
+	}
+	if status, _, _ = h.send(b, "POST", "/dashboard/artifacts/"+id+"/restore", url.Values{"_csrf": {hiddenValue(page, "_csrf")}, "version": {hiddenValue(page, "version")}}); status != http.StatusSeeOther {
+		h.t.Fatalf("restore: %d", status)
+	}
+	// The rollback names the revision it switched to.
+	status, _, page = h.send(b, "GET", "/dashboard/artifacts/"+id, nil)
+	if status, _, _ = h.send(b, "POST", "/dashboard/artifacts/"+id+"/rollback", url.Values{"_csrf": {hiddenValue(page, "_csrf")}, "version": {hiddenValue(page, "version")}, "build_id": {first.Build.BuildID}}); status != http.StatusSeeOther {
+		h.t.Fatalf("rollback: %d", status)
+	}
+	// Tokens: the dashboard issues and revokes; the entry keeps the label, never the value.
+	status, _, page = h.send(b, "GET", "/dashboard/connections", nil)
+	csrf = hiddenValue(page, "_csrf")
+	status, _, created := h.send(b, "POST", "/dashboard/connections", url.Values{"_csrf": {csrf}, "label": {"codex-audit"}, "ttl": {"720h"}})
+	if status != http.StatusOK {
+		h.t.Fatalf("token create: %d", status)
+	}
+	token := regexp.MustCompile("afp_[A-Za-z0-9]+").FindString(created)
+	if token == "" {
+		h.t.Fatal("the created page shows no token")
+	}
+	var connID string
+	if conns, err := h.app.Accounts.ListConnections(ctx, h.user.ID); err != nil {
+		h.t.Fatal(err)
+	} else {
+		for _, c := range conns {
+			if c.Label == "codex-audit" {
+				connID = c.ID
+			}
+		}
+	}
+	if connID == "" {
+		h.t.Fatal("the dashboard token is not listed")
+	}
+	if status, _, _ = h.send(b, "POST", "/dashboard/connections/"+connID+"/revoke", url.Values{"_csrf": {csrf}}); status != http.StatusSeeOther {
+		h.t.Fatalf("revoke: %d", status)
+	}
+	// A repeated revocation changes nothing and is not logged again.
+	if err := h.app.Accounts.RevokeConnection(ctx, h.user.ID, connID, "cli"); err != nil {
+		h.t.Fatal(err)
+	}
+	// A login is logged by the provider that established it, with no credential.
+	hash, err := password.Hash(secret)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if err := h.app.Accounts.SetPassword(ctx, h.user.ID, hash); err != nil {
+		h.t.Fatal(err)
+	}
+	lb := h.browser()
+	_, _, form := h.send(lb, "GET", "/login", nil)
+	if status, _, _ = h.send(lb, "POST", "/login/password", url.Values{"email": {"alice@example.com"}, "password": {secret}, "_csrf": {hiddenValue(form, "_csrf")}}); status != http.StatusSeeOther {
+		h.t.Fatalf("login: %d", status)
+	}
+	entries, total, err := h.app.Accounts.Audit(ctx, h.user.ID, "", 200, 0)
+	if err != nil || total != base+6 {
+		h.t.Fatalf("entries: %v %d", err, total)
+	}
+	all := "Найдено: " + fmt.Sprintf("%d", base+6)
+	want := []struct {
+		action domain.AuditAction
+		via    string
+		target string
+		detail string
+	}{
+		{domain.AuditLogin, "password", "", ""},
+		{domain.AuditTokenRevoke, "session", connID, "codex-audit"},
+		{domain.AuditTokenCreate, "session", connID, "codex-audit"},
+		{domain.AuditRollback, "session", id, first.Build.BuildID},
+		{domain.AuditRestore, "session", id, ""},
+		{domain.AuditClose, "session", id, ""},
+	}
+	for i, w := range want {
+		e := entries[i]
+		if e.AccountID != h.user.ID || e.Action != w.action || e.Via != w.via || e.TargetID != w.target || e.Detail != w.detail || e.At.IsZero() {
+			h.t.Fatalf("entry %d: %+v, want %+v", i, e, w)
+		}
+	}
+	for _, e := range entries {
+		if strings.Contains(e.Detail, token) || strings.Contains(e.Detail, secret) {
+			t.Fatal("a secret reached the audit log")
+		}
+	}
+	// The page lists the account's entries, filters by action, ignores unknown filters.
+	status, _, page = h.send(b, "GET", "/dashboard/audit", nil)
+	if status != http.StatusOK || !strings.Contains(page, all) {
+		h.t.Fatalf("audit page: %d", status)
+	}
+	for _, s := range []string{"Удаление", "Восстановление", "Откат ревизии", "Выпуск токена", "Отзыв токена", "Вход", "дашборд", "пароль", "codex-audit", first.Build.BuildID, "/dashboard/artifacts/" + id + "", "Записи хранятся 90 дней"} {
+		if !strings.Contains(page, s) {
+			h.t.Fatalf("the audit page lacks %q", s)
+		}
+	}
+	if strings.Contains(page, token) || strings.Contains(page, secret) {
+		h.t.Fatal("the audit page shows a secret")
+	}
+	if status, _, page = h.send(b, "GET", "/dashboard/audit?action=close", nil); status != http.StatusOK || !strings.Contains(page, "Найдено: 1") || strings.Contains(page, "codex-audit") || !strings.Contains(page, "Удаление") {
+		h.t.Fatalf("filter by action: %d", status)
+	}
+	if status, _, page = h.send(b, "GET", "/dashboard/audit?action=nonsense", nil); status != http.StatusOK || !strings.Contains(page, all) {
+		h.t.Fatalf("an unknown filter must mean all: %d", status)
+	}
+	// Another account sees only its own entries.
+	other, err := h.app.Accounts.CreateUser(ctx, "bob@example.com", "Bob")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	ob := h.browser()
+	rec = httptest.NewRecorder()
+	h.app.Sessions.Start(rec, httptest.NewRequest("GET", "/", nil), other.ID)
+	ob.Jar.SetCookies(u(h.server.URL), rec.Result().Cookies())
+	if status, _, page = h.send(ob, "GET", "/dashboard/audit", nil); status != http.StatusOK || !strings.Contains(page, "Записей пока нет") || strings.Contains(page, "codex-audit") {
+		h.t.Fatalf("another account's audit page: %d", status)
+	}
+}
+
 // The artifact list hides closed links by default and filters/sorts the rest:
 // state, format, publication, title search, sort by title or update time (#49).
 func TestArtifactListFiltersAndSort(t *testing.T) {
@@ -1500,7 +1679,7 @@ func TestRateLimits(t *testing.T) {
 		h.t.Fatalf("mcp over the limit: %d retry-after=%q body=%s", status, head.Get("Retry-After"), body)
 	}
 	// Another connection of the same user has its own budget.
-	other, _, err := h.app.Accounts.CreatePAT(ctx, h.user.ID, "other", 24*time.Hour)
+	other, _, err := h.app.Accounts.CreatePAT(ctx, h.user.ID, "other", 24*time.Hour, "cli")
 	if err != nil {
 		h.t.Fatal(err)
 	}

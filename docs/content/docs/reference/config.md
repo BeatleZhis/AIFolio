@@ -57,6 +57,7 @@ weight: 42
 | `AIFOLIO_RETENTION_FAILED_BUILDS` | 604800000000000 | Сколько хранить тело и текст ошибки неудачных сборок (0 — вечно). | AIFOLIO_RETENTION_FAILED_BUILDS must not be negative |
 | `AIFOLIO_RETENTION_CLOSED_ARTIFACTS` | 2592000000000000 | Окно восстановления закрытой ссылки; затем артефакт удаляется насовсем. | AIFOLIO_RETENTION_CLOSED_ARTIFACTS must be positive |
 | `AIFOLIO_RETENTION_ORPHAN_GRACE` | 3600000000000 | Сколько живёт объект хранилища без ссылок, прежде чем проход его удалит. | AIFOLIO_RETENTION_ORPHAN_GRACE must be positive |
+| `AIFOLIO_RETENTION_AUDIT` | 31536000000000000 | Сколько хранить записи аудита действий (0 — вечно). | AIFOLIO_RETENTION_AUDIT must not be negative |
 | `AIFOLIO_RATELIMIT_WINDOW` | 60000000000 | Окно лимитов запросов. | AIFOLIO_RATELIMIT_WINDOW must be positive when a limit is set |
 | `AIFOLIO_RATELIMIT_LOGIN` | 0 | Попыток входа на клиента за окно (0 — без лимита). | AIFOLIO_RATELIMIT_LOGIN, _MCP and _API must not be negative |
 | `AIFOLIO_RATELIMIT_MCP` | 0 | Запросов к /mcp на клиента за окно (0 — без лимита); запросы без токена считаются по адресу. |  |

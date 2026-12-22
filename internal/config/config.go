@@ -69,6 +69,8 @@ type RetentionConfig struct {
 	// pass deletes it: an upload in progress is unreferenced until its build
 	// row refers to it.
 	OrphanGrace time.Duration
+	// Audit is how long audit entries are kept; 0 keeps them forever.
+	Audit time.Duration
 }
 
 type MetaConfig struct {
@@ -325,6 +327,7 @@ func Load() (*Config, error) {
 		FailedBuilds:    p.duration("RETENTION_FAILED_BUILDS", 7*24*time.Hour),
 		ClosedArtifacts: p.duration("RETENTION_CLOSED_ARTIFACTS", 30*24*time.Hour),
 		OrphanGrace:     p.duration("RETENTION_ORPHAN_GRACE", time.Hour),
+		Audit:           p.duration("RETENTION_AUDIT", 365*24*time.Hour),
 	}
 	c.RateLimit = RateLimitConfig{
 		Window:         p.duration("RATELIMIT_WINDOW", time.Minute),
@@ -413,6 +416,7 @@ func (c *Config) Validate(role string) error {
 	need(c.Retention.FailedBuilds >= 0, "AIFOLIO_RETENTION_FAILED_BUILDS must not be negative")
 	need(c.Retention.ClosedArtifacts > 0, "AIFOLIO_RETENTION_CLOSED_ARTIFACTS must be positive")
 	need(c.Retention.OrphanGrace > 0, "AIFOLIO_RETENTION_ORPHAN_GRACE must be positive")
+	need(c.Retention.Audit >= 0, "AIFOLIO_RETENTION_AUDIT must not be negative")
 	need(c.RateLimit.Disabled() || c.RateLimit.Window > 0, "AIFOLIO_RATELIMIT_WINDOW must be positive when a limit is set")
 	need(c.RateLimit.Login >= 0 && c.RateLimit.MCP >= 0 && c.RateLimit.API >= 0, "AIFOLIO_RATELIMIT_LOGIN, _MCP and _API must not be negative")
 	for _, p := range c.RateLimit.TrustedProxies {

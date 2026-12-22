@@ -88,11 +88,12 @@ func TestRetentionSettings(t *testing.T) {
 	set("AIFOLIO_RETENTION_FAILED_BUILDS", "0")
 	set("AIFOLIO_RETENTION_CLOSED_ARTIFACTS", "48h")
 	set("AIFOLIO_RETENTION_ORPHAN_GRACE", "10m")
+	set("AIFOLIO_RETENTION_AUDIT", "8760h")
 	got, err := Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := RetentionConfig{Interval: 30 * time.Minute, FailedBuilds: 0, ClosedArtifacts: 48 * time.Hour, OrphanGrace: 10 * time.Minute}
+	want := RetentionConfig{Interval: 30 * time.Minute, FailedBuilds: 0, ClosedArtifacts: 48 * time.Hour, OrphanGrace: 10 * time.Minute, Audit: 365 * 24 * time.Hour}
 	if got.Retention != want {
 		t.Fatalf("retention: %+v, want %+v", got.Retention, want)
 	}

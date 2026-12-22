@@ -34,6 +34,8 @@ type Config struct {
 	// RateLimitWindow is the rate limiter's window; the pass drops the counter
 	// rows of windows that ended. 0 leaves them alone.
 	RateLimitWindow time.Duration
+	// Audit is how long audit entries are kept; 0 keeps them forever.
+	Audit time.Duration
 }
 
 // batchSize bounds one pass's work on each rule; what is left waits for the
@@ -59,6 +61,8 @@ type Report struct {
 	OrphansDeleted   int
 	// RateWindows is the expired rate-limit windows dropped.
 	RateWindows int64
+	// AuditDeleted is the audit entries past their retention dropped.
+	AuditDeleted int64
 	// BytesReturned is the quota given back to the owners.
 	BytesReturned int64
 	// Problems are bodies that could not be deleted; they stay as orphans and
@@ -186,6 +190,13 @@ func (j *Janitor) forget(ctx context.Context, now time.Time, rep *Report) ([]str
 			} else {
 				rep.RateWindows = n
 			}
+		}
+		if r.Audit > 0 {
+			n, err := q.DeleteAuditBefore(ctx, now.Add(-r.Audit), batchSize)
+			if err != nil {
+				return err
+			}
+			rep.AuditDeleted = n
 		}
 		return nil
 	})

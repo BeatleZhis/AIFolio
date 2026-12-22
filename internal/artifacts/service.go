@@ -741,7 +741,7 @@ func (s *Service) revisions(ctx context.Context, p *auth.Principal, artifactID s
 	return out, err
 }
 
-func (s *Service) mutate(ctx context.Context, p *auth.Principal, artifactID string, baseVersion int64, fn func(ctx context.Context, q *store.Q, a *domain.Artifact) (*domain.Artifact, error), closed func() error) (ArtifactInfo, error) {
+func (s *Service) mutate(ctx context.Context, p *auth.Principal, artifactID string, baseVersion int64, fn func(ctx context.Context, q *store.Q, a *domain.Artifact) (*domain.Artifact, error), closed func() error, audit domain.AuditAction, detail string) (ArtifactInfo, error) {
 	var info ArtifactInfo
 	err := s.d.Store.InTx(ctx, func(ctx context.Context, q *store.Q) error {
 		// A closed link is still the owner's artifact: it is what Restore
@@ -763,6 +763,12 @@ func (s *Service) mutate(ctx context.Context, p *auth.Principal, artifactID stri
 		if err != nil {
 			return err
 		}
+		// The entry joins the action's transaction: an action that rolls back
+		// leaves no trace, and a logged action did happen.
+		if err := q.InsertAudit(ctx, &domain.AuditEntry{ID: domain.NewID(), AccountID: p.UserID, ConnectionID: p.ConnectionID, Via: p.Via,
+			Action: audit, TargetID: a.ID, Detail: detail, At: s.now()}); err != nil {
+			return err
+		}
 		info, err = s.view(ctx, q, updated)
 		return err
 	})
@@ -778,7 +784,7 @@ func (s *Service) Delete(ctx context.Context, p *auth.Principal, artifactID stri
 		}
 		a.DeletedAt, a.Version, a.UpdatedAt = &now, a.Version+1, now
 		return a, nil
-	}, func() error { return domain.Badf("the public link is already closed") })
+	}, func() error { return domain.Badf("the public link is already closed") }, domain.AuditClose, "")
 }
 
 // Restore reopens a link closed within the recovery window.
@@ -793,7 +799,7 @@ func (s *Service) Restore(ctx context.Context, p *auth.Principal, artifactID str
 		}
 		a.DeletedAt, a.Version, a.UpdatedAt = nil, a.Version+1, now
 		return a, nil
-	}, nil)
+	}, nil, domain.AuditRestore, "")
 }
 
 // Rollback points the public link at an earlier successful revision.
@@ -816,7 +822,7 @@ func (s *Service) Rollback(ctx context.Context, p *auth.Principal, artifactID, b
 		a.PublishedBuildID, a.DesiredBuildID, a.PublishedByteSize = &b.ID, &b.ID, b.HTMLSize
 		a.Version, a.UpdatedAt = a.Version+1, now
 		return a, nil
-	}, func() error { return domain.Badf("the public link is closed: restore it first") })
+	}, func() error { return domain.Badf("the public link is closed: restore it first") }, domain.AuditRollback, buildID)
 }
 
 // Read serves the public page. The link itself is the capability. It also
