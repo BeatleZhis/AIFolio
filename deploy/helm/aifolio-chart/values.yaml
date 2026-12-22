@@ -294,6 +294,7 @@ retention:
   failedBuilds: 168h
   closedArtifacts: 720h
   orphanGrace: 1h
+  audit: 8760h
 
 podSecurityContext:
   runAsNonRoot: true

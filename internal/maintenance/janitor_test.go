@@ -94,7 +94,17 @@ func exercise(t *testing.T, st store.Store, blobs store.BlobStore) {
 			t.Fatal(err)
 		}
 	}
-	policy := Config{Interval: time.Hour, FailedBuilds: 7 * day, ClosedArtifacts: 30 * day, OrphanGrace: time.Hour}
+	policy := Config{Interval: time.Hour, FailedBuilds: 7 * day, ClosedArtifacts: 30 * day, OrphanGrace: time.Hour, Audit: 30 * day}
+	// One audit entry is past its retention, one is fresh.
+	oldEntry, newEntry := domain.NewID(), domain.NewID()
+	if err := st.InTx(ctx, func(ctx context.Context, q *store.Q) error {
+		if err := q.InsertAudit(ctx, &domain.AuditEntry{ID: oldEntry, AccountID: user, Action: domain.AuditLogin, At: at.Add(-31 * day)}); err != nil {
+			return err
+		}
+		return q.InsertAudit(ctx, &domain.AuditEntry{ID: newEntry, AccountID: user, Action: domain.AuditClose, At: at.Add(-time.Minute)})
+	}); err != nil {
+		t.Fatal(err)
+	}
 	janitor := func(clock time.Time) *Janitor {
 		return New(Deps{Store: st, Bodies: blobs, Retention: policy, Log: quiet(), Now: func() time.Time { return clock }})
 	}
@@ -129,8 +139,11 @@ func exercise(t *testing.T, st store.Store, blobs store.BlobStore) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !rep.Claimed || rep.BuildsCleared != 2 || rep.ArtifactsDeleted != 1 || rep.OrphansDeleted != 0 || len(rep.Problems) != 0 {
+	if !rep.Claimed || rep.BuildsCleared != 2 || rep.ArtifactsDeleted != 1 || rep.OrphansDeleted != 0 || len(rep.Problems) != 0 || rep.AuditDeleted != 1 {
 		t.Fatalf("first pass: %+v", rep)
+	}
+	if n, err := countAudit(st, user); err != nil || n != 1 {
+		t.Fatalf("the pass must drop only the entry past its retention: %v %d", err, n)
 	}
 	// f1 (10) + c1 (8) were freed; the closed artifact took its revision (27) with it.
 	if rep.BytesReturned != 45 || userBytes() != charged-45 {
@@ -191,7 +204,7 @@ func exercise(t *testing.T, st store.Store, blobs store.BlobStore) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !rep.Claimed || rep.BuildsCleared != 0 || rep.ArtifactsDeleted != 0 || rep.OrphansDeleted != 2 || rep.BytesReturned != 0 || len(rep.Problems) != 0 {
+	if !rep.Claimed || rep.BuildsCleared != 0 || rep.ArtifactsDeleted != 0 || rep.OrphansDeleted != 2 || rep.BytesReturned != 0 || len(rep.Problems) != 0 || rep.AuditDeleted != 0 {
 		t.Fatalf("second pass: %+v", rep)
 	}
 	if got := strings.Join(keys(), " "); got != strings.Join([]string{kPS, kPH}, " ") {
@@ -210,6 +223,17 @@ func exercise(t *testing.T, st store.Store, blobs store.BlobStore) {
 	if rep, err = off.Run(ctx); err != nil || rep.Claimed {
 		t.Fatalf("a switched-off pass ran: %+v %v", rep, err)
 	}
+}
+
+// countAudit is how many audit entries the account has.
+func countAudit(st store.Store, account string) (int, error) {
+	var n int
+	err := st.InTx(context.Background(), func(ctx context.Context, q *store.Q) error {
+		var err error
+		n, err = q.CountAudit(ctx, account, "")
+		return err
+	})
+	return n, err
 }
 
 // quiet is a logger that prints nothing.

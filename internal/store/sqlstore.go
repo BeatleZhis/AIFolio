@@ -212,6 +212,23 @@ CREATE TABLE IF NOT EXISTS rate_limits (
 	PRIMARY KEY (scope, client)
 );
 `)},
+	// The audit log: one row per state change, written in the transaction that
+	// made the change. Like rate_limits it lives here, not in `schema`, so an
+	// installed database receives it from the migration.
+	{4, splitStmts(`
+CREATE TABLE IF NOT EXISTS audit_log (
+	id TEXT PRIMARY KEY,
+	account_id TEXT NOT NULL,
+	connection_id TEXT NOT NULL DEFAULT '',
+	via TEXT NOT NULL DEFAULT '',
+	action TEXT NOT NULL,
+	target_id TEXT NOT NULL DEFAULT '',
+	detail TEXT NOT NULL DEFAULT '',
+	at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_audit_account ON audit_log(account_id, at);
+CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log(at);
+`)},
 }
 
 func splitStmts(raw string) []string {

@@ -62,7 +62,7 @@ func New(d Deps) (*Web, error) {
 		},
 	}
 	w := &Web{d: d, tmpl: map[string]*template.Template{}}
-	for name, body := range map[string]string{"login": loginTmpl, "list": listTmpl, "detail": detailTmpl, "connections": connectionsTmpl, "created": createdTmpl, "error": errorTmpl} {
+	for name, body := range map[string]string{"login": loginTmpl, "list": listTmpl, "detail": detailTmpl, "connections": connectionsTmpl, "created": createdTmpl, "audit": auditTmpl, "error": errorTmpl} {
 		t, err := template.New(name).Funcs(funcs).Parse("{{define \"css\"}}" + style + "{{end}}" + withDashboardScript(layout) + body)
 		if err != nil {
 			return nil, err
@@ -130,6 +130,7 @@ func (w *Web) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /dashboard", w.page(w.list))
 	mux.HandleFunc("GET /dashboard/artifacts/{id}", w.page(w.detail))
 	mux.HandleFunc("GET /dashboard/connections", w.page(w.connections))
+	mux.HandleFunc("GET /dashboard/audit", w.page(w.audit))
 	mux.HandleFunc("POST /dashboard/connections", w.post(w.createConnection))
 	mux.HandleFunc("POST /dashboard/connections/{id}/revoke", w.post(w.revokeConnection))
 	mux.HandleFunc("POST /dashboard/artifacts/{id}/delete", w.post(w.delete))
@@ -183,6 +184,7 @@ type pageData struct {
 	Artifacts   []artifacts.ArtifactInfo
 	Revisions   []artifacts.BuildInfo
 	Connections []connectionView
+	Audit       auditView
 	Token       string
 	Label       string
 	ExpiresAt   string
@@ -411,6 +413,9 @@ func (w *Web) devLogin(res http.ResponseWriter, r *http.Request) {
 		w.fail(res, r, err)
 		return
 	}
+	if err := w.d.Accounts.RecordLogin(r.Context(), user.ID, "dev"); err != nil {
+		slog.WarnContext(r.Context(), "audit entry failed", "action", "login", "err", err)
+	}
 	http.Redirect(res, r, "/dashboard", http.StatusSeeOther)
 }
 
@@ -584,7 +589,7 @@ func (w *Web) createConnection(r *http.Request, p *auth.Principal) (string, erro
 	if err != nil {
 		return "", domain.Badf("неверный срок действия")
 	}
-	token, _, err := w.d.Accounts.CreatePAT(r.Context(), p.UserID, r.PostFormValue("label"), ttl)
+	token, _, err := w.d.Accounts.CreatePAT(r.Context(), p.UserID, r.PostFormValue("label"), ttl, "session")
 	if err != nil {
 		return "", err
 	}
@@ -607,7 +612,7 @@ func (w *Web) createdToken(r *http.Request, token, label string, expires time.Ti
 type writerKey struct{}
 
 func (w *Web) revokeConnection(r *http.Request, p *auth.Principal) (string, error) {
-	if err := w.d.Accounts.RevokeConnection(r.Context(), p.UserID, r.PathValue("id")); err != nil {
+	if err := w.d.Accounts.RevokeConnection(r.Context(), p.UserID, r.PathValue("id"), "session"); err != nil {
 		return "", err
 	}
 	return "/dashboard/connections", nil
@@ -632,6 +637,77 @@ func (w *Web) rollback(r *http.Request, p *auth.Principal) (string, error) {
 		return "", err
 	}
 	return "/dashboard/artifacts/" + r.PathValue("id"), nil
+}
+
+// auditPageSize is how many entries the audit table shows.
+const auditPageSize = 200
+
+type auditOption struct{ Value, Label string }
+
+type auditEntryView struct {
+	At, Action, TargetID, TargetURL, Via, Detail string
+}
+
+// auditView is the audit page: the action filter and the entries it selects.
+type auditView struct {
+	Action     string // "", or one of domain.AuditActions
+	Options    []auditOption
+	Filtered   bool
+	Entries    []auditEntryView
+	Matched    int
+	Shown      int
+	Truncated  bool
+	RetainDays int
+}
+
+var auditLabels = map[domain.AuditAction]string{
+	domain.AuditLogin:       "Вход",
+	domain.AuditClose:       "Удаление",
+	domain.AuditRestore:     "Восстановление",
+	domain.AuditRollback:    "Откат ревизии",
+	domain.AuditTokenCreate: "Выпуск токена",
+	domain.AuditTokenRevoke: "Отзыв токена",
+}
+
+var viaLabels = map[string]string{
+	"pat": "токен", "oauth": "OAuth", "session": "дашборд", "cli": "CLI",
+	"password": "пароль", "ldap": "LDAP", "oidc": "SSO", "dev": "dev-вход",
+}
+
+func (w *Web) audit(r *http.Request, p *auth.Principal, data *pageData) (string, error) {
+	data.Title = "Аудит"
+	action := domain.AuditAction(strings.TrimSpace(r.URL.Query().Get("action")))
+	if !domain.ValidAuditAction(action) {
+		action = ""
+	}
+	entries, total, err := w.d.Accounts.Audit(r.Context(), p.UserID, action, auditPageSize, 0)
+	if err != nil {
+		return "", err
+	}
+	view := auditView{Action: string(action), Filtered: action != "", Matched: total, RetainDays: int(w.d.Cfg.Retention.Audit / (24 * time.Hour))}
+	for _, a := range domain.AuditActions {
+		view.Options = append(view.Options, auditOption{Value: string(a), Label: auditLabels[a]})
+	}
+	for _, e := range entries {
+		v := auditEntryView{At: when(&e.At), Action: auditLabels[e.Action], TargetID: e.TargetID, Detail: e.Detail, Via: viaLabels[e.Via]}
+		if v.Action == "" {
+			v.Action = string(e.Action)
+		}
+		if v.Via == "" {
+			v.Via = e.Via
+		}
+		switch e.Action {
+		case domain.AuditClose, domain.AuditRestore, domain.AuditRollback:
+			v.TargetURL = "/dashboard/artifacts/" + e.TargetID
+		case domain.AuditTokenCreate, domain.AuditTokenRevoke:
+			v.TargetURL = "/dashboard/connections"
+		}
+		view.Entries = append(view.Entries, v)
+	}
+	view.Shown = len(view.Entries)
+	view.Truncated = total > view.Shown
+	data.Audit = view
+	return "audit", nil
 }
 
 func parseInt64(s string) int64 {

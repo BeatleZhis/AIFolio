@@ -273,7 +273,7 @@ func (a *App) Janitor() *maintenance.Janitor {
 		return nil
 	}
 	r := a.Cfg.Retention
-	cfg := maintenance.Config{Interval: r.Interval, FailedBuilds: r.FailedBuilds, ClosedArtifacts: r.ClosedArtifacts, OrphanGrace: r.OrphanGrace}
+	cfg := maintenance.Config{Interval: r.Interval, FailedBuilds: r.FailedBuilds, ClosedArtifacts: r.ClosedArtifacts, OrphanGrace: r.OrphanGrace, Audit: r.Audit}
 	if a.Limiter != nil {
 		cfg.RateLimitWindow = a.Cfg.RateLimit.Window
 	}

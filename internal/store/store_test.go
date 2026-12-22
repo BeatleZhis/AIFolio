@@ -459,6 +459,100 @@ func TestMaintenanceQueries(t *testing.T) {
 	_ = ctx
 }
 
+func TestAuditLog(t *testing.T) {
+	st, _ := openTest(t)
+	old := now.Add(-48 * time.Hour)
+	tx(t, st, func(ctx context.Context, q *Q) error {
+		return q.InsertAudit(ctx, &domain.AuditEntry{ID: "a1", AccountID: "u", ConnectionID: "c", Via: "pat", Action: domain.AuditClose, TargetID: "art", At: old})
+	})
+	tx(t, st, func(ctx context.Context, q *Q) error {
+		for _, e := range []*domain.AuditEntry{
+			{ID: "a2", AccountID: "u", Via: "session", Action: domain.AuditTokenCreate, TargetID: "c1", Detail: "codex", At: now},
+			{ID: "a3", AccountID: "u", Via: "password", Action: domain.AuditLogin, At: now.Add(time.Second)},
+			{ID: "a4", AccountID: "other", Action: domain.AuditLogin, At: now},
+		} {
+			if err := q.InsertAudit(ctx, e); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	tx(t, st, func(ctx context.Context, q *Q) error {
+		list, err := q.ListAudit(ctx, "u", "", 10, 0)
+		if err != nil || len(list) != 3 || list[0].ID != "a3" || list[2].ID != "a1" || list[2].At != old || list[2].ConnectionID != "c" {
+			t.Fatalf("all entries of the account, newest first: %v %+v", err, list)
+		}
+		if list, err = q.ListAudit(ctx, "u", domain.AuditTokenCreate, 10, 0); err != nil || len(list) != 1 || list[0].Detail != "codex" || list[0].Via != "session" {
+			t.Fatalf("filter by action: %v %+v", err, list)
+		}
+		if list, err = q.ListAudit(ctx, "u", "", 2, 2); err != nil || len(list) != 1 || list[0].ID != "a1" {
+			t.Fatalf("limit and offset: %v %+v", err, list)
+		}
+		if n, err := q.CountAudit(ctx, "u", ""); err != nil || n != 3 {
+			t.Fatalf("count: %v %d", err, n)
+		}
+		if n, err := q.CountAudit(ctx, "u", domain.AuditClose); err != nil || n != 1 {
+			t.Fatalf("count with filter: %v %d", err, n)
+		}
+		if n, err := q.CountAudit(ctx, "nobody", ""); err != nil || n != 0 {
+			t.Fatalf("another account's entries leaked: %v %d", err, n)
+		}
+		return nil
+	})
+	// Retention drops the old entry; the fresh ones stay.
+	tx(t, st, func(ctx context.Context, q *Q) error {
+		if n, err := q.DeleteAuditBefore(ctx, now.Add(-time.Hour), 500); err != nil || n != 1 {
+			t.Fatalf("delete before: %v %d", err, n)
+		}
+		if n, err := q.CountAudit(ctx, "u", ""); err != nil || n != 2 {
+			t.Fatalf("after retention: %v %d", err, n)
+		}
+		return nil
+	})
+	// The entry shares the action's transaction: a rollback leaves no trace.
+	err := st.InTx(context.Background(), func(ctx context.Context, q *Q) error {
+		_ = q.InsertAudit(ctx, &domain.AuditEntry{ID: "a5", AccountID: "u", Action: domain.AuditClose, At: now})
+		return errors.New("the action failed")
+	})
+	if err == nil {
+		t.Fatal("the transaction must fail")
+	}
+	tx(t, st, func(ctx context.Context, q *Q) error {
+		n, err := q.CountAudit(ctx, "u", "")
+		if err != nil || n != 2 {
+			t.Fatalf("a rolled back action was logged: %v %d", err, n)
+		}
+		return nil
+	})
+}
+
+// An install from before version 4 receives audit_log from the migration,
+// not from the first one: the rule the rate limiter learned the hard way.
+func TestMigrateAddsAuditLogToAnOldDatabase(t *testing.T) {
+	st, _ := openTest(t)
+	ctx := context.Background()
+	tx(t, st, func(ctx context.Context, q *Q) error {
+		if _, err := q.exec(ctx, "DROP TABLE audit_log"); err != nil {
+			return err
+		}
+		_, err := q.exec(ctx, "DELETE FROM schema_migrations WHERE version >= 4")
+		return err
+	})
+	if err := st.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	tx(t, st, func(ctx context.Context, q *Q) error {
+		if err := q.InsertAudit(ctx, &domain.AuditEntry{ID: "after-upgrade", AccountID: "u", Action: domain.AuditLogin, At: now}); err != nil {
+			return err
+		}
+		n, err := q.CountAudit(ctx, "u", "")
+		if err != nil || n != 1 {
+			t.Fatalf("audit_log after the upgrade: %v %d", err, n)
+		}
+		return nil
+	})
+}
+
 func ptrTime(t time.Time) *time.Time { return &t }
 
 func TestRateLimitCounters(t *testing.T) {

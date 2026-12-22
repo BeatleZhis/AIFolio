@@ -69,7 +69,7 @@ const listTmpl = `{{define "content"}}<h1>Мои артефакты</h1>
 <td><span class="badge {{if .LatestBuild}}{{.LatestBuild.Status}}{{else}}{{if .Published}}succeeded{{else}}queued{{end}}{{end}}">{{if .LatestBuild}}{{.LatestBuild.Status}}{{else if .Published}}succeeded{{else}}—{{end}}</span></td>
 <td class="muted">{{.UpdatedAt}}</td><td>{{if .Published}}<a class="btn secondary" href="{{.URL}}" target="_blank" rel="noopener">Открыть</a>{{else if .Deleted}}<a class="muted" href="/dashboard/artifacts/{{.ArtifactID}}">закрыта</a>{{end}}</td></tr>{{end}}
 {{if not .Artifacts}}<tr><td colspan="5" class="muted">{{if .List.Filtered}}{{if eq .List.State "closed"}}Закрытых артефактов нет.{{else}}Ничего не найдено по выбранным условиям.{{end}} <a href="/dashboard">Сбросить</a>{{else if .List.Closed}}Активных артефактов нет. Закрытых: {{.List.Closed}} — <a href="/dashboard?state=closed">показать закрытые</a>.{{else}}Пока пусто. Опубликуйте первый документ через MCP-инструмент <code>publish_artifact</code>.{{end}}</td></tr>{{end}}</table></div>
-<p class="muted">Публикация: <code>POST {{.BaseURL}}/mcp</code> с заголовком <code>Authorization: Bearer &lt;токен&gt;</code>. Токены — на вкладке <a href="/dashboard/connections">Подключения</a>.</p>{{end}}`
+<p class="muted">Публикация: <code>POST {{.BaseURL}}/mcp</code> с заголовком <code>Authorization: Bearer &lt;токен&gt;</code>. Токены — на вкладке <a href="/dashboard/connections">Подключения</a>; журнал действий — <a href="/dashboard/audit">Аудит</a>.</p>{{end}}`
 
 const detailTmpl = `{{define "content"}}<div class="page-head"><h1>{{.Artifact.Title}}</h1><div class="actions">{{if .Artifact.Published}}<a class="btn" href="{{.Artifact.URL}}" target="_blank" rel="noopener">Открыть</a>{{end}}{{if .Deleted}}<form class="inline" method="post" action="/dashboard/artifacts/{{.Artifact.ArtifactID}}/restore"><input type="hidden" name="_csrf" value="{{.CSRF}}"><input type="hidden" name="version" value="{{.Artifact.Version}}"><button class="secondary">Восстановить</button></form>{{else}}<form class="inline" method="post" action="/dashboard/artifacts/{{.Artifact.ArtifactID}}/delete" data-confirm="Закрыть публичную ссылку? Через {{.RetainDays}} дней документ будет удалён безвозвратно."><input type="hidden" name="_csrf" value="{{.CSRF}}"><input type="hidden" name="version" value="{{.Artifact.Version}}"><button class="danger">Удалить</button></form>{{end}}</div></div>
 {{if .Flash}}<div class="card notice">{{.Flash}}</div>{{end}}
@@ -89,11 +89,22 @@ const connectionsTmpl = `{{define "content"}}<h1>Подключения</h1>
 <div class="card"><table><tr><th>Название</th><th>Тип</th><th>Создан</th><th>Истекает</th><th>Последнее использование</th><th></th></tr>
 {{range .Connections}}<tr><td>{{.Label}}</td><td>{{if eq .Kind "pat"}}токен{{else if eq .Kind "system"}}системное{{else}}OAuth{{end}}</td><td class="muted">{{.CreatedAt}}</td><td class="muted">{{.ExpiresAt}}</td><td class="muted">{{.LastUsedAt}}</td>
 <td>{{if ne .Kind "system"}}<form method="post" action="/dashboard/connections/{{.ID}}/revoke"><input type="hidden" name="_csrf" value="{{$.CSRF}}"><button class="secondary">Отозвать</button></form>{{else}}<span class="muted">—</span>{{end}}</td></tr>
-{{else}}<tr><td colspan="6" class="muted">Подключений нет.</td></tr>{{end}}</table></div><p><a href="/dashboard">← Назад</a></p>{{end}}`
+{{else}}<tr><td colspan="6" class="muted">Подключений нет.</td></tr>{{end}}</table></div><p><a href="/dashboard">← Артефакты</a> · <a href="/dashboard/audit">Аудит</a></p>{{end}}`
 
 const createdTmpl = `{{define "content"}}<h1>Токен создан</h1><div class="card"><p>Скопируйте токен сейчас — повторно он не показывается:</p>
 <p class="token">{{.Token}}</p><p class="muted">Подключение «{{.Label}}», действует до {{.ExpiresAt}}.</p>
 <p>Для MCP-клиента: URL <code>{{.BaseURL}}/mcp</code>, заголовок <code>Authorization: Bearer</code> с этим токеном.</p>
 <p><a class="btn" href="/dashboard/connections">Готово</a></p></div>{{end}}`
+
+const auditTmpl = `{{define "content"}}<h1>Аудит</h1>
+<div class="card"><form class="filters" method="get" action="/dashboard/audit">
+<div><label for="f-action">Действие</label><select id="f-action" name="action"><option value="">Все</option>{{range .Audit.Options}}<option value="{{.Value}}"{{if eq $.Audit.Action .Value}} selected{{end}}>{{.Label}}</option>{{end}}</select></div>
+<div class="filter-actions"><button>Показать</button>{{if .Audit.Filtered}}<a class="btn secondary" href="/dashboard/audit">Сбросить</a>{{end}}</div>
+</form>
+<p class="muted">Вход, удаление, восстановление, откат и токены записываются автоматически; чтение не записывается. Записи хранятся {{.Audit.RetainDays}} дней.</p></div>
+<div class="card">{{if .Audit.Matched}}<p class="muted list-summary">Найдено: {{.Audit.Matched}}{{if .Audit.Truncated}}, показаны первые {{.Audit.Shown}}{{end}}.</p>{{end}}<table><tr><th>Время</th><th>Действие</th><th>Объект</th><th>Откуда</th><th>Детали</th></tr>
+{{range .Audit.Entries}}<tr><td class="muted">{{.At}}</td><td>{{.Action}}</td><td>{{if .TargetID}}{{if .TargetURL}}<a href="{{.TargetURL}}"><code>{{short .TargetID}}</code></a>{{else}}<code>{{short .TargetID}}</code>{{end}}{{else}}<span class="muted">—</span>{{end}}</td><td class="muted">{{.Via}}</td><td class="muted">{{.Detail}}</td></tr>
+{{else}}<tr><td colspan="5" class="muted">{{if .Audit.Filtered}}Ничего не найдено по выбранному условию.{{else}}Записей пока нет.{{end}}</td></tr>{{end}}</table></div>
+<p><a href="/dashboard">← Назад</a></p>{{end}}`
 
 const errorTmpl = `{{define "content"}}<h1>{{.Title}}</h1><div class="card"><p>{{.Message}}</p><p><a href="/dashboard">← Назад</a></p></div>{{end}}`

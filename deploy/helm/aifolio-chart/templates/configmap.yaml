@@ -43,6 +43,7 @@
 {{- $_ := set $cfg "AIFOLIO_RETENTION_FAILED_BUILDS" ($r.failedBuilds | toString) -}}
 {{- $_ := set $cfg "AIFOLIO_RETENTION_CLOSED_ARTIFACTS" ($r.closedArtifacts | toString) -}}
 {{- $_ := set $cfg "AIFOLIO_RETENTION_ORPHAN_GRACE" ($r.orphanGrace | toString) -}}
+{{- $_ := set $cfg "AIFOLIO_RETENTION_AUDIT" ($r.audit | toString) -}}
 {{- if $cluster -}}
 {{- /* The render Jobs are configured from the worker's own view of the release. */ -}}
 {{- $_ := set $cfg "AIFOLIO_META_DRIVER" "postgres" -}}

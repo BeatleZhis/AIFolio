@@ -349,7 +349,7 @@ func tokenCmd(ctx context.Context, args []string) error {
 		switch action {
 		case "create":
 			// The value is printed exactly once; only its hash is stored.
-			token, _, err := a.Accounts.CreatePAT(ctx, user.ID, *label, *ttl)
+			token, _, err := a.Accounts.CreatePAT(ctx, user.ID, *label, *ttl, "cli")
 			if err != nil {
 				return err
 			}
@@ -373,7 +373,7 @@ func tokenCmd(ctx context.Context, args []string) error {
 			if *id == "" {
 				return errors.New("--id is required")
 			}
-			return a.Accounts.RevokeConnection(ctx, user.ID, *id)
+			return a.Accounts.RevokeConnection(ctx, user.ID, *id, "cli")
 		}
 		return fmt.Errorf("unknown token action %q", action)
 	})

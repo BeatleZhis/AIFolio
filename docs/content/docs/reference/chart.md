@@ -221,6 +221,7 @@ The worker's maintenance pass, in both modes: how often it runs and what it may 
 | `retention.failedBuilds` | `168h` |  |
 | `retention.closedArtifacts` | `720h` |  |
 | `retention.orphanGrace` | `1h` |  |
+| `retention.audit` | `8760h` |  |
 
 ## podSecurityContext
 
