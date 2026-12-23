@@ -173,9 +173,11 @@ func seedDirectory(ctx context.Context, t *testing.T, ctr testcontainers.Contain
 		"objectClass": {"inetOrgPerson"}, "uid": {"bob"}, "cn": {"Bob"}, "sn": {"Bob"},
 		"displayName": {"Bob B."}, "userPassword": {itBobPass},
 	})
-	if err := tuneDirectory(ctx, t, ctr); err != nil {
-		return err
-	}
+	// The first tune may be refused by a server still replacing itself (one
+	// run saw err=50 on the overlay add); what matters is that the effect
+	// lands, and the loop below verifies that and tunes again. Only a tune
+	// that never takes is fatal, with the first refusal in the evidence.
+	tuneErr := tuneDirectory(ctx, t, ctr)
 	add(itAdminGroupDN, map[string][]string{
 		"objectClass": {"groupOfNames"}, "cn": {"aifolio-admins"}, "member": {itAliceDN},
 	})
@@ -211,6 +213,9 @@ func seedDirectory(ctx context.Context, t *testing.T, ctr testcontainers.Contain
 				} else if err == nil {
 					tail = string(b)
 				}
+			}
+			if tuneErr != nil {
+				lastErr = fmt.Errorf("%v (first tune: %v)", lastErr, tuneErr)
 			}
 			return fmt.Errorf("the tuning never took effect on the server (%v); container log tail:\n%s", lastErr, tail)
 		}
