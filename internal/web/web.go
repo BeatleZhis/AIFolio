@@ -34,6 +34,8 @@ type Deps struct {
 	Onboard func(ctx context.Context, userID string) error
 	// Limit bounds login attempts per client; nil means no limits.
 	Limit *ratelimit.Limiter
+	// Version is the build's version, shown in the header; "" or "dev" hides it.
+	Version string
 }
 
 type Web struct {
@@ -185,6 +187,7 @@ type pageData struct {
 	Revisions   []artifacts.BuildInfo
 	Connections []connectionView
 	Audit       auditView
+	Version     string
 	Token       string
 	Label       string
 	ExpiresAt   string
@@ -255,6 +258,7 @@ func (w *Web) post(fn func(r *http.Request, p *auth.Principal) (string, error)) 
 }
 
 func (w *Web) render(res http.ResponseWriter, status int, name string, data *pageData) {
+	data.Version = versionLabel(w.d.Version)
 	w.securityHeaders(res.Header())
 	res.Header().Set("Content-Type", "text/html; charset=utf-8")
 	res.Header().Set("Cache-Control", "no-store")
@@ -708,6 +712,18 @@ func (w *Web) audit(r *http.Request, p *auth.Principal, data *pageData) (string,
 	view.Truncated = total > view.Shown
 	data.Audit = view
 	return "audit", nil
+}
+
+// versionLabel is how the header shows the build's version: a release or a
+// commit hash gets its "v", a development build shows nothing.
+func versionLabel(v string) string {
+	if v == "" || v == "dev" {
+		return ""
+	}
+	if strings.HasPrefix(v, "v") {
+		return v
+	}
+	return "v" + v
 }
 
 func parseInt64(s string) int64 {
