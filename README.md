@@ -23,10 +23,10 @@ AIFolio — сервис публикации артефактов работы 
 
 ## Быстрый старт
 
-Пробный запуск в Docker — одна команда. Образ включает Quarto, данные живут, пока работает контейнер:
+Пробный запуск в Docker — одна команда. Образ включает Quarto; данные лежат в томе `aifolio-data` и переживают перезапуск контейнера:
 
 ```bash
-docker run --rm -d --name aifolio -p 8080:8080 --tmpfs /data:uid=65532,gid=65532,mode=0755 \
+docker run --rm -d --name aifolio -p 8080:8080 -v aifolio-data:/data \
   -e AIFOLIO_PUBLIC_BASE_URL=http://localhost:8080 \
   -e AIFOLIO_AUTH_SESSION_SECRET="$(openssl rand -hex 16)" \
   -e AIFOLIO_AUTH_LOGIN_PROVIDERS=password \
@@ -43,7 +43,7 @@ docker run --rm -d --name aifolio -p 8080:8080 --tmpfs /data:uid=65532,gid=65532
 docker exec aifolio /usr/local/bin/aifolio token create --email admin@example.com --label agent
 ```
 
-и подключите агента по [быстрому старту MCP](https://beatlezhis.github.io/AIFolio/docs/quickstart/agent-mcp/). Остановить: `docker stop aifolio` — данные пробного запуска удаляются. Для постоянной установки — compose или Helm: [быстрые старты](https://beatlezhis.github.io/AIFolio/docs/quickstart/).
+и подключите агента по [быстрому старту MCP](https://beatlezhis.github.io/AIFolio/docs/quickstart/agent-mcp/). Остановить: `docker stop aifolio` (контейнер удаляется, том остаётся — удалить данные: `docker volume rm aifolio-data`). Для постоянной установки — compose или Helm: [быстрые старты](https://beatlezhis.github.io/AIFolio/docs/quickstart/).
 
 ## Документация
 
