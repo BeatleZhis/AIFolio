@@ -489,10 +489,10 @@ func TestFinishRejects(t *testing.T) {
 		wantLog bool
 	}{
 		{name: "missing cookie", arrange: func(_ *testing.T, _ *Provider, _ *fakeIDP, c **http.Cookie, _, _ *string) { *c = nil }},
-		{name: "tampered state", arrange: func(_ *testing.T, _ *Provider, _ *fakeIDP, _ **http.Cookie, _, s *string) { *s = "0" + (*s)[1:] }},
+		{name: "tampered state", arrange: func(_ *testing.T, _ *Provider, _ *fakeIDP, _ **http.Cookie, _, s *string) { *s = tamperAt(*s, 0) }},
 		{name: "empty state", arrange: func(_ *testing.T, _ *Provider, _ *fakeIDP, _ **http.Cookie, _, s *string) { *s = "" }},
 		{name: "tampered cookie", arrange: func(_ *testing.T, _ *Provider, _ *fakeIDP, c **http.Cookie, _, _ *string) {
-			(*c).Value = strings.ToUpper(string((*c).Value[3])) + (*c).Value[4:]
+			(*c).Value = tamperAt((*c).Value, 3)
 		}},
 		{name: "garbage cookie", arrange: func(_ *testing.T, _ *Provider, _ *fakeIDP, c **http.Cookie, _, _ *string) { (*c).Value = "v1.oops" }},
 		{name: "expired state", arrange: func(_ *testing.T, _ *Provider, _ *fakeIDP, _ **http.Cookie, _, _ *string) {
@@ -795,4 +795,16 @@ func TestClaimPath(t *testing.T) {
 			t.Errorf("claimPath(%q) = %q, want %q", tc.path, got, tc.want)
 		}
 	}
+}
+
+// tamperAt changes one character of a value for certain: the replacement is
+// never the character already there, so the "tampered" value really differs.
+// (A fixed replacement was a 1-in-N flake: when the original character was
+// already that one, the state or cookie stayed valid.)
+func tamperAt(v string, i int) string {
+	c := byte('a')
+	if v[i] == c {
+		c = 'b'
+	}
+	return v[:i] + string(c) + v[i+1:]
 }
