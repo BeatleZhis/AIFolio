@@ -3,12 +3,12 @@ title: Запустить в Docker одной командой
 weight: 10
 ---
 
-Пробный запуск: один контейнер с API, воркером и Quarto, данные — во временной файловой системе. Так быстрее всего открыть дашборд, подключить агента и увидеть первую страницу. Для постоянной установки берите [compose]({{< relref "/docs/quickstart/compose.md" >}}) или [Helm]({{< relref "/docs/quickstart/helm-single.md" >}}).
+Пробный запуск: один контейнер с API, воркером и Quarto, данные — в именованном томе Docker. Так быстрее всего открыть дашборд, подключить агента и увидеть первую страницу. Для постоянной установки берите [compose]({{< relref "/docs/quickstart/compose.md" >}}) или [Helm]({{< relref "/docs/quickstart/helm-single.md" >}}).
 
 ## 1. Запустить контейнер
 
 ```bash
-docker run --rm -d --name aifolio -p 8080:8080 --tmpfs /data:uid=65532,gid=65532,mode=0755 \
+docker run --rm -d --name aifolio -p 8080:8080 -v aifolio-data:/data \
   -e AIFOLIO_PUBLIC_BASE_URL=http://localhost:8080 \
   -e AIFOLIO_AUTH_SESSION_SECRET="$(openssl rand -hex 16)" \
   -e AIFOLIO_AUTH_LOGIN_PROVIDERS=password \
@@ -43,7 +43,10 @@ docker exec aifolio /usr/local/bin/aifolio token create --email admin@example.co
 
 ## Остановить
 
-`docker stop aifolio` останавливает контейнер и удаляет его вместе с данными: в команде есть `--rm` и `--tmpfs`. Ссылки пробного запуска живут, пока работает контейнер.
+`docker stop aifolio` останавливает контейнер и удаляет его: в команде есть `--rm`. Том `aifolio-data` остаётся. Следующий запуск той же командой открывает прежние артефакты, вход и записи аудита. Удалить данные: `docker volume rm aifolio-data`.
+
+> [!NOTE]
+> Образы до 0.1.33 не создают `/data` с владельцем процесса, и том на этом пути не записывается. Для них замените `-v aifolio-data:/data` на `--tmpfs /data:uid=65532,gid=65532,mode=0755` — тогда данные живут, пока работает контейнер.
 
 > [!NOTE]
 > Пробный запуск подходит только для локальной проверки. Для команды или семьи ставьте Helm в режиме `single`: [Установить Helm в режиме single]({{< relref "/docs/quickstart/helm-single.md" >}}).
