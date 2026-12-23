@@ -64,8 +64,13 @@ var itImages = []itImage{
 type itServer struct{ plain, tls string }
 
 // startOpenLDAP pulls the first image that works and returns its addresses.
+// A container whose directory cannot be tuned is replaced, not waited out: the
+// osixia image now and then comes up in a state where cn=config refuses the
+// root identity (err=50) and the suffix is not served, and a minute of
+// retries does not get it out of there. A fresh container does.
 func startOpenLDAP(ctx context.Context, t *testing.T) itServer {
 	t.Helper()
+	const attempts = 3
 	var errs []error
 	for _, img := range itImages {
 		ready := []wait.Strategy{wait.ForListeningPort(img.port).WithStartupTimeout(90 * time.Second)}
@@ -78,38 +83,59 @@ func startOpenLDAP(ctx context.Context, t *testing.T) itServer {
 			ExposedPorts: []string{img.port, "636/tcp"},
 			WaitingFor:   wait.ForAll(ready...),
 		}
-		ctr, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-			ContainerRequest: req, Started: true,
-		})
-		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", img.ref, err))
-			continue
+		for n := 1; n <= attempts; n++ {
+			ctr, server, err := startAndSeed(ctx, t, req, img)
+			if err == nil {
+				return server
+			}
+			errs = append(errs, fmt.Errorf("%s (attempt %d of %d): %w", img.ref, n, attempts, err))
+			if ctr != nil {
+				if logs, _ := ctr.Logs(ctx); logs != nil {
+					if b, rerr := io.ReadAll(logs); rerr == nil && len(b) > 2000 {
+						t.Logf("container log tail after the failed attempt:\n%s", b[len(b)-2000:])
+					}
+				}
+				_ = ctr.Terminate(ctx)
+			}
 		}
-		t.Cleanup(func() { _ = ctr.Terminate(context.Background()) })
-		waitForStableServer(ctx, t, ctr)
-		host, err := ctr.Host(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		plain, err := ctr.MappedPort(ctx, img.port)
-		if err != nil {
-			t.Fatal(err)
-		}
-		tlsPort, err := ctr.MappedPort(ctx, "636/tcp")
-		if err != nil {
-			t.Fatal(err)
-		}
-		server := itServer{
-			plain: fmt.Sprintf("%s:%d", host, plain.Num()),
-			tls:   fmt.Sprintf("%s:%d", host, tlsPort.Num()),
-		}
-		if err := seedDirectory(ctx, t, ctr, server.plain); err != nil {
-			t.Fatal(err)
-		}
-		return server
 	}
 	t.Fatalf("no OpenLDAP image could be started: %v", errors.Join(errs...))
 	return itServer{}
+}
+
+// startAndSeed starts one container, waits for its real server and seeds the
+// directory. A failure comes back with the container, so the caller can read
+// its log and replace it.
+func startAndSeed(ctx context.Context, t *testing.T, req testcontainers.ContainerRequest, img itImage) (testcontainers.Container, itServer, error) {
+	t.Helper()
+	ctr, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+		ContainerRequest: req, Started: true,
+	})
+	if err != nil {
+		return nil, itServer{}, err
+	}
+	t.Cleanup(func() { _ = ctr.Terminate(context.Background()) })
+	waitForStableServer(ctx, t, ctr)
+	host, err := ctr.Host(ctx)
+	if err != nil {
+		return ctr, itServer{}, err
+	}
+	plain, err := ctr.MappedPort(ctx, img.port)
+	if err != nil {
+		return ctr, itServer{}, err
+	}
+	tlsPort, err := ctr.MappedPort(ctx, "636/tcp")
+	if err != nil {
+		return ctr, itServer{}, err
+	}
+	server := itServer{
+		plain: fmt.Sprintf("%s:%d", host, plain.Num()),
+		tls:   fmt.Sprintf("%s:%d", host, tlsPort.Num()),
+	}
+	if err := seedDirectory(ctx, t, ctr, server.plain); err != nil {
+		return ctr, server, err
+	}
+	return ctr, server, nil
 }
 
 // waitForStableServer waits until slapd has stopped restarting. The osixia
