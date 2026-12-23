@@ -59,7 +59,7 @@ httpRoute:
 
 ```bash
 helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
-  --version 0.1.30 --namespace aifolio -f values.yaml
+  --version 0.1.32 --namespace aifolio -f values.yaml
 ```
 
 Версия чарта равна тегу релиза; образы берутся той же версии. Текущий релиз — на [странице релизов](https://github.com/BeatleZhis/AIFolio/releases).

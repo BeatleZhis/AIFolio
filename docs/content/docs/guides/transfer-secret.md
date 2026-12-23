@@ -12,7 +12,7 @@ weight: 35
 
 1. Положите новое значение (от 32 символов) в источник секрета приложения. Это Secret `<release>-env` или объект в хранилище для External Secrets.
 2. Перезапустите поды, чтобы они прочитали новое значение: `kubectl -n aifolio rollout restart deploy/aifolio-api deploy/aifolio-worker`.
-3. Дождитесь завершения `kubectl -n aifolio rollout status deploy/aifolio-api`.
+3. Дождитесь завершения `kubectl -n aifolio rollout status deploy/aifolio-api` и `kubectl -n aifolio rollout status deploy/aifolio-worker`: оба пода должны перечитать секрет.
 
 ## Что при этом происходит
 
