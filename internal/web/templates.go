@@ -7,7 +7,7 @@ const style = `
 @media (prefers-color-scheme:dark){:root{--fg:#e6e8eb;--bg:#111418;--card:#1a1f26;--muted:#98a2b3;--line:#2a313b;--accent:#7aa2f7}}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 header{display:flex;align-items:center;gap:1rem;padding:.8rem 1.2rem;border-bottom:1px solid var(--line);background:var(--card)}
-.brand{font-weight:700;text-decoration:none;color:var(--fg);font-size:1.1rem;display:inline-flex;align-items:center;gap:.45rem}.brand-mark{display:block;width:22px;height:22px}.who{color:var(--muted);margin-left:auto}
+.brand{font-weight:700;text-decoration:none;color:var(--fg);font-size:1.1rem;display:inline-flex;align-items:center;gap:.45rem}.brand-mark{display:block;width:22px;height:22px}.who{color:var(--muted);margin-left:auto}.version{color:var(--muted);font-size:.8rem}
 main{max-width:960px;margin:1.5rem auto;padding:0 1rem}h1{font-size:1.35rem;margin:0 0 1rem}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1rem 1.2rem;margin-bottom:1rem}
 table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.5rem .4rem;border-bottom:1px solid var(--line);vertical-align:top}
@@ -37,7 +37,7 @@ form.inline{display:inline}nav.tabs a{margin-right:1rem}
 
 const layout = `{{define "base"}}<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#1d4ed8"><link rel="icon" type="image/svg+xml" href="/favicon.svg"><link rel="icon" href="/favicon.ico" sizes="any"><link rel="apple-touch-icon" href="/apple-touch-icon.png"><title>{{.Title}} · AIFolio</title><style>{{template "css" .}}</style></head>
-<body><header><a class="brand" href="/dashboard"><img class="brand-mark" src="/favicon.svg" alt="" width="22" height="22">AIFolio</a>{{if .User}}<span class="who">{{.User.Email}}</span><form class="inline" method="post" action="/logout"><input type="hidden" name="_csrf" value="{{.CSRF}}"><button class="secondary">Выйти</button></form>{{end}}</header>
+<body><header><a class="brand" href="/dashboard"><img class="brand-mark" src="/favicon.svg" alt="" width="22" height="22">AIFolio</a>{{if .Version}}<span class="version" title="версия сборки">{{.Version}}</span>{{end}}{{if .User}}<span class="who">{{.User.Email}}</span><form class="inline" method="post" action="/logout"><input type="hidden" name="_csrf" value="{{.CSRF}}"><button class="secondary">Выйти</button></form>{{end}}</header>
 <main>{{template "content" .}}</main></body></html>{{end}}`
 
 const loginTmpl = `{{define "content"}}<h1>Вход</h1>

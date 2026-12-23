@@ -677,6 +677,25 @@ func hiddenValue(body, name string) string {
 	return m[1]
 }
 
+// Every page the service renders shows the build's version in the header: the
+// dashboard and the login page alike (the harness builds with Version "test").
+func TestPagesShowTheVersion(t *testing.T) {
+	h := newHarness(t)
+	if status, _, page := h.do("GET", "/login", "", nil, nil); status != http.StatusOK || !strings.Contains(page, `<span class="version" title="версия сборки">vtest</span>`) {
+		t.Fatalf("the login page lacks the version: %d", status)
+	}
+	b := h.browser()
+	rec := httptest.NewRecorder()
+	h.app.Sessions.Start(rec, httptest.NewRequest("GET", "/", nil), h.user.ID)
+	b.Jar.SetCookies(u(h.server.URL), rec.Result().Cookies())
+	if status, _, page := h.send(b, "GET", "/dashboard", nil); status != http.StatusOK || !strings.Contains(page, `<span class="version" title="версия сборки">vtest</span>`) {
+		t.Fatalf("the dashboard lacks the version: %d", status)
+	}
+	if status, _, page := h.send(b, "GET", "/dashboard/audit", nil); status != http.StatusOK || !strings.Contains(page, "vtest") {
+		t.Fatalf("the audit page lacks the version: %d", status)
+	}
+}
+
 // One form at a time: profile providers share the slot, and a link switches.
 // LDAP asks for the directory username, never for an email.
 func TestLoginPageForms(t *testing.T) {

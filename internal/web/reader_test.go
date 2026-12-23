@@ -84,6 +84,18 @@ func TestLayoutCarriesTheBrandIcons(t *testing.T) {
 	}
 }
 
+// The header names the build's version unless it is a development build.
+func TestLayoutShowsTheVersion(t *testing.T) {
+	if !strings.Contains(layout, `{{if .Version}}<span class="version" title="версия сборки">{{.Version}}</span>{{end}}`) {
+		t.Fatal("the layout lacks the version element")
+	}
+	for in, want := range map[string]string{"": "", "dev": "", "0.1.33": "v0.1.33", "v0.1.33": "v0.1.33", "a1b2c3d": "va1b2c3d"} {
+		if got := versionLabel(in); got != want {
+			t.Fatalf("versionLabel(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
 // A document without a title of its own used to be named "index" in the
 // browser tab: Quarto names the page after the file. A blind agent noticed it
 // on a live page (#34).

@@ -208,7 +208,7 @@ func (a *App) Handler(ready func() error) http.Handler {
 	mcp := mcpserver.New(mcpserver.Deps{Svc: a.Svc, Base: cfg.PublicBaseURL, Version: a.version,
 		MaxBody: cfg.Limits.MaxSourceBytes*2 + (1 << 20)})
 	api.New(api.Deps{Cfg: cfg, Svc: a.Svc, Verifiers: a.Verifiers, MCP: mcp, OAuthIssuer: a.OAuthIssuer, OAuthScopes: cfg.Auth.OIDC.Scopes, Metrics: a.Metrics.Handler(), Limit: a.Limiter}).Register(mux, ready)
-	dashboard, err := web.New(web.Deps{Limit: a.Limiter, Cfg: cfg, Svc: a.Svc, Accounts: a.Accounts, Sessions: a.Sessions, Providers: a.Providers, DevLoginEmail: cfg.Auth.DevLoginEmail, Onboard: a.onboard})
+	dashboard, err := web.New(web.Deps{Limit: a.Limiter, Cfg: cfg, Svc: a.Svc, Accounts: a.Accounts, Sessions: a.Sessions, Providers: a.Providers, DevLoginEmail: cfg.Auth.DevLoginEmail, Onboard: a.onboard, Version: a.version})
 	if err != nil {
 		panic(err)
 	}
