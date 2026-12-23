@@ -58,6 +58,11 @@ COPY --from=build /out/aifolio /usr/local/bin/aifolio
 # The runtime image keeps the binary at /aifolio; answer on both paths.
 RUN ln -s /usr/local/bin/aifolio /aifolio
 COPY --from=build /out/vendor /opt/vendor
+# A named volume mounted at /data inherits this directory's owner (Docker copies
+# the mountpoint's ownership into a new volume), so `docker run -v name:/data`
+# is writable for the unprivileged process; a fresh volume on a missing path is
+# root-owned and the database cannot be opened.
+RUN mkdir -p /data && chown 65532:65532 /data
 USER 65532:65532
 ENTRYPOINT ["offline", "aifolio"]
 CMD ["render"]
