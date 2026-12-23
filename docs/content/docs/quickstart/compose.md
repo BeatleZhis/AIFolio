@@ -12,12 +12,12 @@ weight: 12
 
 ## 1. Поднять стенд
 
-Перед запуском задайте в `.env` два секрета — `AIFOLIO_AUTH_SESSION_SECRET` и `AIFOLIO_TRANSFER_SECRET`. Подойдут любые случайные строки от 32 символов.
+Перед запуском задайте в `.env` два секрета — `AIFOLIO_AUTH_SESSION_SECRET` и `AIFOLIO_TRANSFER_SECRET` (любые случайные строки от 32 символов). Для входа в дашборд по паролю включите провайдер: `AIFOLIO_AUTH_LOGIN_PROVIDERS=password`. Без него дашборд не предлагает входа, а токены выпускают командой.
 
 ```bash
 git clone https://github.com/BeatleZhis/AIFolio.git && cd AIFolio/deploy
 cp .env.example .env
-# в .env задайте два секрета (любые случайные строки от 32 символов):
+# в .env задайте два секрета (любые случайные строки от 32 символов) и AIFOLIO_AUTH_LOGIN_PROVIDERS=password
 #   AIFOLIO_AUTH_SESSION_SECRET, AIFOLIO_TRANSFER_SECRET
 docker compose -f compose.yaml up -d --build
 docker compose -f compose.yaml run --rm api user create --email you@example.com --name "Вы"
@@ -32,7 +32,11 @@ curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8080/login   # 200
 docker compose -f compose.yaml run --rm api storage verify  # result: ok
 ```
 
-1. Откройте дашборд на `http://localhost:8080/login`. Вход идёт по паролю. Пароль администратора задаётся командой `aifolio user set-password --email you@example.com --password-stdin`.
+1. Откройте дашборд на `http://localhost:8080/login`. Вход идёт по паролю. Пароль задаётся командой внутри стенда:
+
+   ```bash
+   echo "ваш-пароль" | docker compose -f compose.yaml run --rm -T api user set-password --email you@example.com --password-stdin
+   ```
 2. Подключите агента к `http://localhost:8080/mcp` с токеном из последней команды — [быстрый старт агента]({{< relref "/docs/quickstart/agent-mcp.md" >}}).
 3. Проверьте метрики: API отдаёт `http://localhost:8080/metrics`, воркер — `http://localhost:9090/metrics`. Grafana с дашбордом AIFolio открыта на `http://localhost:3000`. Вход в Grafana анонимный, с правами администратора.
 

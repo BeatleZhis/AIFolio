@@ -67,7 +67,7 @@ httpRoute:
 
 ```bash
 helm upgrade --install aifolio oci://ghcr.io/beatlezhis/aifolio-chart \
-  --version 0.1.30 --namespace aifolio -f values.yaml
+  --version 0.1.32 --namespace aifolio -f values.yaml
 ```
 
 ## 4. Проверить установку
