@@ -517,7 +517,7 @@ func when(t *time.Time) string {
 }
 
 func (w *Web) list(r *http.Request, p *auth.Principal, data *pageData) (string, error) {
-	data.Title = "Мои артефакты"
+	data.Title = data.Lang.T("list.title")
 	all, err := w.listAll(r, p)
 	if err != nil {
 		return "list", err
@@ -591,7 +591,7 @@ func localStamp(rfc3339 string) string {
 }
 
 func (w *Web) connections(r *http.Request, p *auth.Principal, data *pageData) (string, error) {
-	data.Title = "Подключения"
+	data.Title = data.Lang.T("nav.connections.title")
 	conns, err := w.d.Accounts.ListConnections(r.Context(), p.UserID)
 	if err != nil {
 		return "", err
