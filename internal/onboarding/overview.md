@@ -394,7 +394,7 @@ $$\nabla \cdot \vec{E} = \frac{\rho}{\varepsilon_0}, \qquad e^{i\pi} + 1 = 0$$
 
 Нужен вход через IdP или LDAP; на ноутбуке — dev-вход.
 
-## Страница весит 9 МБ
+## Страница весит 9–12 МБ
 
 Встраиваются библиотеки Plotly, Vega и MathJax.
 

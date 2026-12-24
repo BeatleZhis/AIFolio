@@ -22,7 +22,7 @@ func TestDecoratePutsThemeFirstAndLast(t *testing.T) {
 	if !strings.HasPrefix(got[open:], "<style id=\"aifolio-theme\">"+themeStyle+"</style><script>"+themeScript+"</script>"+faviconLink+"<title>") {
 		t.Fatal("the style and the script do not come first in <head>, before any paint")
 	}
-	if b := strings.Index(got, themeButton); b < 0 || b+len(themeButton) != strings.Index(got, "</body>") {
+	if b := strings.Index(got, themeButton(LangRU)); b < 0 || b+len(themeButton(LangRU)) != strings.Index(got, "</body>") {
 		t.Fatal("the button does not end <body>")
 	}
 	if i := strings.Index(got, "&lt;head&gt; in text"); i <= open {
@@ -86,7 +86,7 @@ func TestLayoutCarriesTheBrandIcons(t *testing.T) {
 
 // The header names the build's version unless it is a development build.
 func TestLayoutShowsTheVersion(t *testing.T) {
-	if !strings.Contains(layout, `{{if .Version}}<span class="version" title="версия сборки">{{.Version}}</span>{{end}}`) {
+	if !strings.Contains(layout, `{{if .Version}}<span class="version" title="{{t .Lang "nav.version"}}">{{.Version}}</span>{{end}}`) {
 		t.Fatal("the layout lacks the version element")
 	}
 	for in, want := range map[string]string{"": "", "dev": "", "0.1.33": "v0.1.33", "v0.1.33": "v0.1.33", "a1b2c3d": "va1b2c3d"} {

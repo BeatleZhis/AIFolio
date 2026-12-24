@@ -20,7 +20,9 @@ import (
 
 // descriptions is the one thing the generator cannot read from the code: what
 // each setting means. Every setting read in config.go must have a line here,
-// and a line without a setting fails too.
+// and a line without a setting fails too. descriptionsEn is the English page's
+// copy of the same table under the same rule: a new setting gets a line in
+// both tables.
 var descriptions = map[string]string{
 	"AUTH_ADMIN_EMAILS":             "Адреса администраторов (через запятую); дополняют роли из групп IdP.",
 	"AUTH_BOOTSTRAP_ADMIN_EMAIL":    "Email первого администратора, создаваемого при старте; задаётся вместе с паролем.",
@@ -99,28 +101,180 @@ var descriptions = map[string]string{
 	"WORKER_LISTEN_ADDR":            "Адрес, на котором воркер отдаёт /metrics; пусто — выключено.",
 }
 
+// descriptionsEn is the English table for config.en.md: the same keys as
+// descriptions, in ASD-STE100 style; names of settings, commands and values
+// stay as they are.
+var descriptionsEn = map[string]string{
+	"AUTH_ADMIN_EMAILS":             "Administrator addresses (comma-separated); they add to the roles from the IdP groups.",
+	"AUTH_BOOTSTRAP_ADMIN_EMAIL":    "Email of the first administrator, created at startup; set it together with the password.",
+	"AUTH_BOOTSTRAP_ADMIN_PASSWORD": "Password of the first administrator (the chart takes it from a Secret); do not write it in values.",
+	"AUTH_LOGIN_PROVIDERS":          "Dashboard login methods, comma-separated: password, oidc, ldap.",
+	"AUTH_PASSWORD_LOCK_FOR":        "How long the account stays locked after a series of failed logins.",
+	"AUTH_PASSWORD_MAX_FAILURES":    "How many failed logins in a row lock the account.",
+	"AUTH_SESSION_SECRET":           "Secret that signs the dashboard session cookie (32 characters or more); required when dashboard login is enabled.",
+	"AUTH_SESSION_TTL":              "Lifetime of the dashboard session.",
+	"BLOB_DISK_DIR":                 "Directory for the bodies on disk (preset disk).",
+	"BLOB_DRIVER":                   "Body storage: disk, postgres or s3.",
+	"BLOB_INLINE_MAX":               "Bodies smaller than this size are stored in the metadata row, not in the body storage.",
+	"BLOB_S3_ACCESS_KEY":            "S3 access key (preset s3).",
+	"BLOB_S3_BUCKET":                "S3 bucket.",
+	"BLOB_S3_ENDPOINT":              "Address of the S3-compatible storage.",
+	"BLOB_S3_PATH_STYLE":            "Use path-style addressing (http://host/bucket/key); MinIO and Ceph need it.",
+	"BLOB_S3_REGION":                "S3 region.",
+	"BLOB_S3_SECRET_KEY":            "S3 secret key.",
+	"BUILD_EXECUTOR":                "The executor that renders: local (in the worker process) or k8sjob (a Job in the cluster).",
+	"BUILD_K8S_IMAGE_PULL_SECRETS":  "Names of the Secrets for the image pulls of the render Jobs (a private package mirror).",
+	"BUILD_K8S_NAMESPACE":           "Namespace where the worker creates the render Jobs.",
+	"BUILD_K8S_RENDERER_IMAGE":      "Image with Quarto for the render container (the default comes from the chart).",
+	"BUILD_K8S_SERVICE_ACCOUNT":     "ServiceAccount of the render Jobs; the chart gives the worker the Role to create a Job.",
+	"BUILD_K8S_TRANSFER_IMAGE":      "Image for the fetch and upload containers.",
+	"BUILD_MAX_RUNNING":             "How many builds the worker runs at the same time.",
+	"BUILD_POLL_INTERVAL":           "How often the worker polls the queue.",
+	"BUILD_QUARTO_BIN":              "Quarto executable for the local executor.",
+	"BUILD_RENDER_TIMEOUT":          "How long one render can take.",
+	"BUILD_STAGING_TTL":             "How long to wait for the source upload to complete before the build is marked failed.",
+	"BUILD_TOTAL_DEADLINE":          "Limit for the whole build, from the start to the result.",
+	"BUILD_TRANSFER_URL":            "Address of the internal API where the Jobs deliver results (for the k8sjob executor).",
+	"BUILD_VENDOR_DIR":              "Directory with the pinned JS assets (Plotly, Vega, MathJax) for pages; in the image it is /opt/vendor.",
+	"BUILD_WRAPPER":                 "The seccomp wrapper that denies network to the render (offline), when it is in PATH.",
+	"DEV_LOGIN_EMAIL":               "Passwordless login for this account; loopback only, for development.",
+	"LDAP_BASE_DN":                  "Base DN for the user search in the directory.",
+	"LDAP_BIND_DN":                  "DN of the service account for searches in the directory.",
+	"LDAP_BIND_PASSWORD":            "Password of the directory service account (secret).",
+	"LDAP_GROUP_BASE_DN":            "Base DN for the group search.",
+	"LDAP_GROUP_FILTER":             "Filter for the groups of the user (%s is the user DN).",
+	"LDAP_INSECURE_SKIP_VERIFY":     "Do not verify the certificate of the directory (self-signed); make this choice deliberately.",
+	"LDAP_ROLE_GROUPS":              "Group-to-role mapping, comma-separated: GROUP=ROLE.",
+	"LDAP_STARTTLS":                 "Start TLS on ldap:// (enabled by default).",
+	"LDAP_URL":                      "Directory address: ldap://host:389 or ldaps://host:636.",
+	"LDAP_USER_FILTER":              "User search filter (%s is the text from the \"Username\" field).",
+	"LISTEN_ADDR":                   "Address where the service listens for HTTP.",
+	"LOG_LEVEL":                     "Log level: debug, info, warn, error.",
+	"MAX_ARTIFACTS_PER_USER":        "Quota: artifacts per owner.",
+	"MAX_BYTES_PER_USER":            "Quota: body bytes (sources and results) per owner.",
+	"MAX_HTML_BYTES":                "Maximum size of the finished page.",
+	"MAX_QUEUED":                    "How many builds of one account can wait in the queue; above that the answer is busy with Retry-After.",
+	"MAX_SOURCE_BYTES":              "Maximum size of the upload.",
+	"MAX_VERSIONS_PER_ARTIFACT":     "How many revisions of an artifact keep their content (0: no limit).",
+	"META_DRIVER":                   "Metadata storage: sqlite or postgres.",
+	"META_POSTGRES_DSN":             "PostgreSQL connection string (preset postgres).",
+	"META_SQLITE_PATH":              "SQLite database file (the default preset).",
+	"OIDC_ALLOW_SIGNUP":             "Create the account at the first login through the IdP.",
+	"OIDC_CLIENT_ID":                "Client ID at the OIDC provider.",
+	"OIDC_CLIENT_SECRET":            "OIDC client secret (secret).",
+	"OIDC_ISSUER":                   "Issuer of the OIDC provider (for example, a Keycloak realm).",
+	"OIDC_ROLE_CLAIM":               "Claim with the roles or groups (a string or an array of strings).",
+	"OIDC_SCOPES":                   "Scopes requested from the OIDC provider.",
+	"PUBLIC_BASE_URL":               "Public origin of the service; required for serve.",
+	"PUBLIC_HOSTS":                  "Hosts where only the reader is available (comma-separated); the first one is the document address in links.",
+	"RATELIMIT_API":                 "Requests to /api/v1 per client per window (0: no limit).",
+	"RATELIMIT_LOGIN":               "Login attempts per client per window (0: no limit).",
+	"RATELIMIT_MCP":                 "Requests to /mcp per client per window (0: no limit); requests without a token count by address.",
+	"RATELIMIT_WINDOW":              "Window of the request limits.",
+	"RETENTION_AUDIT":               "How long to keep audit entries (0: forever).",
+	"RETENTION_CLOSED_ARTIFACTS":    "Recovery window of a closed link; after that the artifact is deleted for good.",
+	"RETENTION_FAILED_BUILDS":       "How long to keep the body and the error text of failed builds (0: forever).",
+	"RETENTION_INTERVAL":            "Period of the worker maintenance pass (0: off).",
+	"RETENTION_ORPHAN_GRACE":        "How long a storage object lives without references before the pass deletes it.",
+	"RETRY_AFTER":                   "Retry-After value of the busy answer.",
+	"TRANSFER_SECRET":               "Secret that signs the capability tokens of the render Jobs (32 characters or more); the cluster mode needs it.",
+	"TRUSTED_PROXIES":               "Proxy networks (CIDR, comma-separated) whose X-Forwarded-For names the client.",
+	"WORKER_LISTEN_ADDR":            "Address where the worker serves /metrics; empty: off.",
+}
+
+// configTexts is the prose of one language of the settings page: the rows come
+// from the code and from the descriptions table of that language, the page
+// frame from here.
+type configTexts struct {
+	title, intro string // the front matter title and the line under the notice
+	lead, source string // the two paragraphs before the table
+	header       string // the table header with its separator line
+
+	presetsTitle, presetsHeader string
+	presets                     [3]string // one storage preset per row
+	quotaTitle, quotaBody       string
+}
+
+var configRu = configTexts{
+	title:         "Настройки AIFOLIO_*",
+	intro:         "Все переменные окружения, которые читает сервис: значение по умолчанию, смысл и проверка при старте.",
+	lead:          "Каждая настройка сервиса — переменная окружения с префиксом \u0060AIFOLIO_\u0060. В Helm-чарте почти у каждой есть поле (см. [Справочник чарта]({{< relref \"/docs/reference/chart.md\" >}})); любая не-секретная может идти через \u0060config\u0060, а секретные — ключами \u0060AIFOLIO_*\u0060 в Secret приложения. Невалидная конфигурация останавливает запуск с перечнем ошибок.",
+	source:        "Имена и значения по умолчанию прочитаны из \u0060internal/config/config.go\u0060; «Проверка» — сообщение, с которым сервис откажется стартовать.",
+	header:        "| Переменная | По умолчанию | Смысл | Проверка |\n|---|---|---|---|\n",
+	presetsTitle:  "Пресеты хранения",
+	presetsHeader: "| Пресет | Переменные | Когда |\n|---|---|---|\n",
+	presets: [3]string{
+		"| SQLite + диск (по умолчанию) | \u0060AIFOLIO_META_DRIVER=sqlite\u0060, \u0060AIFOLIO_BLOB_DRIVER=disk\u0060 | разработка, один узел |\n",
+		"| Postgres (метаданные) + S3 | \u0060AIFOLIO_META_DRIVER=postgres\u0060, \u0060AIFOLIO_BLOB_DRIVER=s3\u0060 | прод; исходники и HTML в бакете |\n",
+		"| Всё в Postgres | \u0060AIFOLIO_META_DRIVER=postgres\u0060, \u0060AIFOLIO_BLOB_DRIVER=postgres\u0060 | нет S3, скромные объёмы |\n",
+	},
+	quotaTitle: "Что считает квота",
+	quotaBody:  "Исходник списывается при публикации и при каждом обновлении, результат рендера — при успехе сборки; у \u0060html\u0060 одно тело на ревизию — списывается один раз ([Квоты и лимиты]({{< relref \"/docs/learn/quotas.md\" >}})).\n",
+}
+
+var configEn = configTexts{
+	title:         "AIFOLIO_* settings",
+	intro:         "All environment variables that the service reads: the default value, the meaning and the check at startup.",
+	lead:          "Each service setting is an environment variable with the prefix \u0060AIFOLIO_\u0060. In the Helm chart most settings have a field (see the [chart reference]({{< relref \"/docs/reference/chart.md\" >}})); any non-secret setting can go through \u0060config\u0060, and secret settings go as \u0060AIFOLIO_*\u0060 keys in the application Secret. An invalid configuration stops the startup with a list of errors.",
+	source:        "The names and the default values are read from \u0060internal/config/config.go\u0060; \u0060Validation\u0060 is the message that stops the service at startup.",
+	header:        "| Variable | Default | Meaning | Validation |\n|---|---|---|---|\n",
+	presetsTitle:  "Storage presets",
+	presetsHeader: "| Preset | Variables | When |\n|---|---|---|\n",
+	presets: [3]string{
+		"| SQLite + disk (default) | \u0060AIFOLIO_META_DRIVER=sqlite\u0060, \u0060AIFOLIO_BLOB_DRIVER=disk\u0060 | development, one node |\n",
+		"| Postgres (metadata) + S3 | \u0060AIFOLIO_META_DRIVER=postgres\u0060, \u0060AIFOLIO_BLOB_DRIVER=s3\u0060 | production; sources and HTML in a bucket |\n",
+		"| All in Postgres | \u0060AIFOLIO_META_DRIVER=postgres\u0060, \u0060AIFOLIO_BLOB_DRIVER=postgres\u0060 | no S3, small volumes |\n",
+	},
+	quotaTitle: "What the quota counts",
+	quotaBody:  "The service counts the source at publication and at each update; it counts the render result when the build succeeds. An \u0060html\u0060 artifact has one body per revision, so the service counts it once ([Quotas and limits]({{< relref \"/docs/learn/quotas.md\" >}})).\n",
+}
+
+// body renders the page from the texts of one language: two paragraphs, the
+// settings table, the presets and the quota note.
+func (x configTexts) body(cfg *Config, settings []setting, validations map[string][]string, desc map[string]string) string {
+	var b strings.Builder
+	b.WriteString(x.lead + "\n\n")
+	b.WriteString(x.source + "\n\n")
+	b.WriteString(x.header)
+	for _, s := range settings {
+		suffix := strings.TrimPrefix(s.env, EnvPrefix)
+		b.WriteString("| \u0060" + s.env + "\u0060 | " + defaultValue(cfg, s.path, suffix) + " | " + desc[suffix] + " | " + strings.Join(validations[s.env], "; ") + " |\n")
+	}
+	b.WriteString("\n## " + x.presetsTitle + "\n\n" + x.presetsHeader)
+	for _, row := range x.presets {
+		b.WriteString(row)
+	}
+	b.WriteString("\n## " + x.quotaTitle + "\n\n" + x.quotaBody)
+	return b.String()
+}
+
 // setting is one environment variable as the code reads it.
 type setting struct {
 	env, path string // AIFOLIO_… and the field path inside Config
 }
 
-// TestReferenceConfig renders the settings reference: names and defaults come
-// from config.go and from Load() itself; descriptions from the table above;
-// validation messages from Validate.
+// TestReferenceConfig renders the settings reference twice, in Russian and in
+// English: names and defaults come from config.go and from Load() itself,
+// descriptions from the two tables above; validation messages from Validate.
 func TestReferenceConfig(t *testing.T) {
 	settings := readSettings(t, "config.go")
-	for _, s := range settings {
-		if _, ok := descriptions[strings.TrimPrefix(s.env, EnvPrefix)]; !ok {
-			t.Errorf("%s has no description in docs_test.go", s.env)
-		}
-	}
 	known := map[string]bool{}
 	for _, s := range settings {
 		known[strings.TrimPrefix(s.env, EnvPrefix)] = true
 	}
-	for name := range descriptions {
-		if !known[name] {
-			t.Errorf("descriptions name %s, which config.go does not read", name)
+	for _, table := range []struct {
+		name string
+		rows map[string]string
+	}{{"descriptions", descriptions}, {"descriptionsEn", descriptionsEn}} {
+		for _, s := range settings {
+			if _, ok := table.rows[strings.TrimPrefix(s.env, EnvPrefix)]; !ok {
+				t.Errorf("%s has no description in %s (docs_test.go)", s.env, table.name)
+			}
+		}
+		for name := range table.rows {
+			if !known[name] {
+				t.Errorf("%s names %s, which config.go does not read", table.name, name)
+			}
 		}
 	}
 	validations := readValidations(t, "config.go")
@@ -141,17 +295,8 @@ func TestReferenceConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var b strings.Builder
-	b.WriteString("Каждая настройка сервиса — переменная окружения с префиксом \u0060AIFOLIO_\u0060. В Helm-чарте почти у каждой есть поле (см. [Справочник чарта]({{< relref \"/docs/reference/chart.md\" >}})); любая не-секретная может идти через \u0060config\u0060, а секретные — ключами \u0060AIFOLIO_*\u0060 в Secret приложения. Невалидная конфигурация останавливает запуск с перечнем ошибок.\n\n")
-	b.WriteString("Имена и значения по умолчанию прочитаны из \u0060internal/config/config.go\u0060; «Проверка» — сообщение, с которым сервис откажется стартовать.\n\n")
-	b.WriteString("| Переменная | По умолчанию | Смысл | Проверка |\n|---|---|---|---|\n")
-	for _, s := range settings {
-		suffix := strings.TrimPrefix(s.env, EnvPrefix)
-		b.WriteString("| \u0060" + s.env + "\u0060 | " + defaultValue(cfg, s.path, suffix) + " | " + descriptions[suffix] + " | " + strings.Join(validations[s.env], "; ") + " |\n")
-	}
-	b.WriteString("\n## Пресеты хранения\n\n| Пресет | Переменные | Когда |\n|---|---|---|\n| SQLite + диск (по умолчанию) | \u0060AIFOLIO_META_DRIVER=sqlite\u0060, \u0060AIFOLIO_BLOB_DRIVER=disk\u0060 | разработка, один узел |\n| Postgres (метаданные) + S3 | \u0060AIFOLIO_META_DRIVER=postgres\u0060, \u0060AIFOLIO_BLOB_DRIVER=s3\u0060 | прод; исходники и HTML в бакете |\n| Всё в Postgres | \u0060AIFOLIO_META_DRIVER=postgres\u0060, \u0060AIFOLIO_BLOB_DRIVER=postgres\u0060 | нет S3, скромные объёмы |\n\n## Что считает квота\n\nИсходник списывается при публикации и при каждом обновлении, результат рендера — при успехе сборки; у \u0060html\u0060 одно тело на ревизию — списывается один раз ([Квоты и лимиты]({{< relref \"/docs/learn/quotas.md\" >}})).\n")
-
-	docsref.Check(t, "TestReferenceConfig", "config.md", docsref.Page("Настройки AIFOLIO_*", 42, "TestReferenceConfig", "Все переменные окружения, которые читает сервис: значение по умолчанию, смысл и проверка при старте.", b.String()))
+	docsref.Check(t, "TestReferenceConfig", "config.md", docsref.Page(configRu.title, 42, "TestReferenceConfig", configRu.intro, configRu.body(cfg, settings, validations, descriptions)))
+	docsref.Check(t, "TestReferenceConfig", "config.en.md", docsref.PageEn(configEn.title, 42, "TestReferenceConfig", configEn.intro, configEn.body(cfg, settings, validations, descriptionsEn)))
 }
 
 // readSettings finds every environment read in the file: str, list and pairs
