@@ -217,7 +217,8 @@ type LoginForm struct {
 // only leads back to the login page, and a refused login returns to it.
 type LoginFormProvider interface {
 	FormLogin
-	LoginForm() LoginForm
+	// LoginForm draws the form in the reader's language ("ru" or "en").
+	LoginForm(lang string) LoginForm
 }
 
 // ---- dashboard sessions ----

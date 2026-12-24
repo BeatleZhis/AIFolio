@@ -67,7 +67,7 @@ func TestBeginLeadsToLoginPage(t *testing.T) {
 // The login page draws the directory's own fields: a username, not an email.
 func TestLoginForm(t *testing.T) {
 	p := mustProvider(t, testConfig())
-	f := p.LoginForm()
+	f := p.LoginForm("ru")
 	if !p.FormLogin() {
 		t.Fatal("ldap login must be a form login")
 	}

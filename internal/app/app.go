@@ -341,20 +341,21 @@ func (a *App) Close() error {
 
 // onboard publishes the welcome document for a user; it is idempotent, so
 // every login may call it.
-func (a *App) onboard(ctx context.Context, userID string) error {
-	_, err := a.Onboard(ctx, userID)
+func (a *App) onboard(ctx context.Context, userID, lang string) error {
+	_, err := a.Onboard(ctx, userID, lang)
 	return err
 }
 
-// Onboard seeds the welcome document through the user's system connection.
-func (a *App) Onboard(ctx context.Context, userID string) (*artifacts.Published, error) {
+// Onboard seeds the welcome document through the user's system connection, in
+// the language the user signed in with.
+func (a *App) Onboard(ctx context.Context, userID, lang string) (*artifacts.Published, error) {
 	conn, err := a.Accounts.SystemConnection(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
 	p := &auth.Principal{UserID: userID, Kind: auth.KindAgent, Name: conn.Label, ConnectionID: conn.ID, Via: "system"}
-	return a.Svc.Publish(ctx, artifacts.PublishInput{Principal: p, IdempotencyKey: onboarding.IDempotencyKey,
-		Source: artifacts.Source{Filename: "overview.md", Data: []byte(onboarding.Overview(a.Cfg.PublicBaseURL)), Format: domain.FormatMarkdown}})
+	return a.Svc.Publish(ctx, artifacts.PublishInput{Principal: p, IdempotencyKey: onboarding.Key(lang),
+		Source: artifacts.Source{Filename: "overview.md", Data: []byte(onboarding.Overview(a.Cfg.PublicBaseURL, lang)), Format: domain.FormatMarkdown}})
 }
 
 // EnsureAccount returns the account with this email or id, creating it when it
@@ -373,7 +374,7 @@ func (a *App) EnsureAccount(ctx context.Context, idOrEmail, name string) (*domai
 	if err != nil {
 		return nil, false, err
 	}
-	if _, err := a.Onboard(ctx, u.ID); err != nil {
+	if _, err := a.Onboard(ctx, u.ID, "ru"); err != nil {
 		return nil, true, fmt.Errorf("account created, but the welcome document could not be queued: %w", err)
 	}
 	return u, true, nil
@@ -428,7 +429,7 @@ func (a *App) OnboardAll(ctx context.Context) error {
 		if n > 0 {
 			continue
 		}
-		if _, err := a.Onboard(ctx, users[i].ID); err != nil {
+		if _, err := a.Onboard(ctx, users[i].ID, "ru"); err != nil {
 			slog.WarnContext(ctx, "onboarding failed", "user", users[i].ID, "err", err)
 		}
 	}

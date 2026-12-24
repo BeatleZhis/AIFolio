@@ -269,7 +269,7 @@ func userCmd(ctx context.Context, args []string) error {
 		}
 		fmt.Printf("created user %s (%s)\n", u.ID, u.Email)
 		// The account starts with the welcome document in its queue.
-		if _, err := a.Onboard(ctx, u.ID); err != nil {
+		if _, err := a.Onboard(ctx, u.ID, "ru"); err != nil {
 			return fmt.Errorf("user created, but the welcome document could not be queued: %w", err)
 		}
 		return nil

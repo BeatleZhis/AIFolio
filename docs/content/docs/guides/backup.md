@@ -129,7 +129,7 @@ docker compose -f compose.yaml run --rm api storage verify
 
 - PostgreSQL 18 хранит данные в `/var/lib/postgresql`. Том `pgdata` смонтирован в этот каталог. Образ 18 и новее не принимает старый путь `/var/lib/postgresql/data`.
 - MinIO из bitnami-образа работает под non-root. Том создаёт root. Поэтому в compose MinIO запущен с `user: "0:0"`.
-- Worker использует renderer-образ. `ENTRYPOINT` этого образа — seccomp-обёртка `offline`. Обёртка запрещает сеть всему процессу. Воркеру нужны Postgres, S3 и API. Поэтому в compose воркер запускает бинарник напрямую: `entrypoint: /usr/local/bin/aifolio`. Quarto в воркере всё равно запускается через `BUILD_WRAPPER=offline`.
+- Worker использует renderer-образ. `ENTRYPOINT` этого образа — seccomp-обёртка `offline`. Обёртка запрещает сеть всему процессу. Воркеру нужны Postgres, S3 и API. Поэтому в compose воркер запускает бинарник напрямую: `entrypoint: /usr/local/bin/aifolio`. Quarto в воркере всё равно запускается через обёртку `offline` (`AIFOLIO_BUILD_WRAPPER`).
 
 ## Kubernetes
 

@@ -142,13 +142,17 @@ func (p *Provider) Begin(w http.ResponseWriter, r *http.Request, next string) er
 }
 
 // LoginForm draws the built-in form on the site login page.
-func (p *Provider) LoginForm() auth.LoginForm {
+func (p *Provider) LoginForm(lang string) auth.LoginForm {
+	password, button := "Пароль", "Войти"
+	if lang == "en" {
+		password, button = "Password", "Sign in"
+	}
 	return auth.LoginForm{
 		Fields: []auth.LoginField{
 			{Name: "email", Label: "Email", Type: "email", Autocomplete: "username", Autofocus: true},
-			{Name: "password", Label: "Пароль", Type: "password", Autocomplete: "current-password"},
+			{Name: "password", Label: password, Type: "password", Autocomplete: "current-password"},
 		},
-		Button: "Войти",
+		Button: button,
 	}
 }
 

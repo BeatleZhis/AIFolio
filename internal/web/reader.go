@@ -55,7 +55,7 @@ document.addEventListener("DOMContentLoaded",function(){f(r.getAttribute("data-b
 document.addEventListener("click",function(e){var b=e.target&&e.target.closest?e.target.closest("#aifolio-theme-toggle"):null;if(!b)return;e.preventDefault();var t=r.getAttribute("data-bs-theme")==="dark"?"light":"dark";a(t);try{localStorage.setItem("aifolio-theme",t)}catch(x){}});
 if(m&&m.addEventListener){m.addEventListener("change",function(e){if(!s)a(e.matches?"dark":"light")})}})();`
 
-	themeButton = `<button id="aifolio-theme-toggle" type="button" aria-pressed="false" title="Включить тёмную тему" aria-label="Переключить тему" data-dark="Включить светлую тему" data-light="Включить тёмную тему"><svg class="moon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 .3a.75.75 0 0 1 .1.86 6.5 6.5 0 0 0 8.74 8.74.75.75 0 0 1 .98.98A8 8 0 0 1 4.12 3.18.75.75 0 0 1 6 .3z"/><path d="M10.5 1.1a.5.5 0 0 1 .66.3l.3.8.8.3a.5.5 0 0 1 0 .94l-.8.3-.3.8a.5.5 0 0 1-.94 0l-.3-.8-.8-.3a.5.5 0 0 1 0-.94l.8-.3.3-.8a.5.5 0 0 1 .28-.3z"/></svg><svg class="sun" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 11.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zm0-10a.6.6 0 0 0 .6-.6v-1a.6.6 0 0 0-1.2 0v1a.6.6 0 0 0 .6.6zm0 15a.6.6 0 0 0 .6-.6v-1a.6.6 0 0 0-1.2 0v1a.6.6 0 0 0 .6.6zm7.5-7.5a.6.6 0 0 0-.6-.6h-1a.6.6 0 0 0 0 1.2h1a.6.6 0 0 0 .6-.6zm-15 0a.6.6 0 0 0 .6.6h1a.6.6 0 0 0 0-1.2h-1a.6.6 0 0 0-.6.6zM13 3a.6.6 0 0 0-.85 0l-.7.7a.6.6 0 0 0 .85.85l.7-.7A.6.6 0 0 0 13 3zM3.85 12.15a.6.6 0 0 0-.85 0l-.7.7a.6.6 0 0 0 .85.85l.7-.7a.6.6 0 0 0 0-.85zM12.15 3.85a.6.6 0 0 0 0 .85l.7.7a.6.6 0 0 0 .85-.85l-.7-.7a.6.6 0 0 0-.85 0zM.85 12.15a.6.6 0 0 0 0 .85.6.6 0 0 0 .85 0l.7-.7a.6.6 0 0 0-.85-.85z"/></svg></button>`
+	themeButtonTmpl = `<button id="aifolio-theme-toggle" type="button" aria-pressed="false" title="{{light}}" aria-label="{{toggle}}" data-dark="{{dark}}" data-light="{{light}}"><svg class="moon" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 .3a.75.75 0 0 1 .1.86 6.5 6.5 0 0 0 8.74 8.74.75.75 0 0 1 .98.98A8 8 0 0 1 4.12 3.18.75.75 0 0 1 6 .3z"/><path d="M10.5 1.1a.5.5 0 0 1 .66.3l.3.8.8.3a.5.5 0 0 1 0 .94l-.8.3-.3.8a.5.5 0 0 1-.94 0l-.3-.8-.8-.3a.5.5 0 0 1 0-.94l.8-.3.3-.8a.5.5 0 0 1 .28-.3z"/></svg><svg class="sun" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 11.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zm0-10a.6.6 0 0 0 .6-.6v-1a.6.6 0 0 0-1.2 0v1a.6.6 0 0 0 .6.6zm0 15a.6.6 0 0 0 .6-.6v-1a.6.6 0 0 0-1.2 0v1a.6.6 0 0 0 .6.6zm7.5-7.5a.6.6 0 0 0-.6-.6h-1a.6.6 0 0 0 0 1.2h1a.6.6 0 0 0 .6-.6zm-15 0a.6.6 0 0 0 .6.6h1a.6.6 0 0 0 0-1.2h-1a.6.6 0 0 0-.6.6zM13 3a.6.6 0 0 0-.85 0l-.7.7a.6.6 0 0 0 .85.85l.7-.7A.6.6 0 0 0 13 3zM3.85 12.15a.6.6 0 0 0-.85 0l-.7.7a.6.6 0 0 0 .85.85l.7-.7a.6.6 0 0 0 0-.85zM12.15 3.85a.6.6 0 0 0 0 .85l.7.7a.6.6 0 0 0 .85-.85l-.7-.7a.6.6 0 0 0-.85 0zM.85 12.15a.6.6 0 0 0 0 .85.6.6 0 0 0 .85 0l.7-.7a.6.6 0 0 0-.85-.85z"/></svg></button>`
 )
 
 // decorate gives a published page what the service adds when serving it: the
@@ -66,7 +66,19 @@ if(m&&m.addEventListener){m.addEventListener("change",function(e){if(!s)a(e.matc
 // that way — bundles inlined in <head> carry the strings "<body>" and
 // "</head>" — so the title and the heading are placed by the narrower rules of
 // withPageTitle.
+// themeButton is the theme toggle with its hints in the reader's language.
+func themeButton(lang Lang) string {
+	return strings.NewReplacer("{{light}}", lang.T("reader.theme.light"), "{{dark}}", lang.T("reader.theme.dark"), "{{toggle}}", lang.T("reader.theme.aria")).Replace(themeButtonTmpl)
+}
+
+// decorate decorates a page for the default reader, who reads Russian.
 func decorate(page []byte, title string, format domain.Format) []byte {
+	return decorateLang(page, title, format, LangRU)
+}
+
+// decorateLang decorates a page in the reader's language; the theme button's
+// hints are the only words of the service on a published page.
+func decorateLang(page []byte, title string, format domain.Format, lang Lang) []byte {
 	lower := lowerASCII(page)
 	head := strings.Index(lower, "<head")
 	if head < 0 {
@@ -85,7 +97,7 @@ func decorate(page []byte, title string, format domain.Format) []byte {
 		icon = faviconLink
 	}
 	var out strings.Builder
-	out.Grow(len(page) + len(middle) + len(themeStyle) + len(themeScript) + len(themeButton) + len(icon) + 48)
+	out.Grow(len(page) + len(middle) + len(themeStyle) + len(themeScript) + len(themeButton(lang)) + len(icon) + 48)
 	out.Write(page[:at])
 	out.WriteString(`<style id="aifolio-theme">`)
 	out.WriteString(themeStyle)
@@ -94,7 +106,7 @@ func decorate(page []byte, title string, format domain.Format) []byte {
 	out.WriteString("</script>")
 	out.WriteString(icon)
 	out.Write(middle)
-	out.WriteString(themeButton)
+	out.WriteString(themeButton(lang))
 	out.Write(page[tail:])
 	return []byte(out.String())
 }
@@ -221,7 +233,7 @@ func (w *Web) reader(res http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.Set("Content-Type", "text/html; charset=utf-8")
-	page = decorate(page, title, format)
+	page = decorateLang(page, title, format, DetectLang(r))
 	h.Set("Content-Length", strconv.Itoa(len(page)))
 	res.WriteHeader(http.StatusOK)
 	if r.Method == http.MethodHead {

@@ -696,6 +696,81 @@ func TestPagesShowTheVersion(t *testing.T) {
 	}
 }
 
+// The dashboard and the login page speak the reader's language: the switch in
+// the header sets a cookie and comes back to the same page; without a cookie
+// the browser's Accept-Language decides; Russian is the default (#20).
+func TestLanguageSwitch(t *testing.T) {
+	h := newHarnessWith(t, func(c *config.Config) { c.Auth.LoginProviders = []string{"password"} })
+	res, rpcErr := h.tool("publish_artifact", h.publishArgs("lang", "# Lang\n\nText.\n"))
+	if rpcErr != nil {
+		h.t.Fatal(rpcErr)
+	}
+	out := h.decode(res)
+	h.settle(out.Build.BuildID)
+	// Russian by default, English by the browser's preference, no cookie needed.
+	if status, _, page := h.do("GET", "/login", "", nil, nil); status != http.StatusOK || !strings.Contains(page, "<html lang=\"ru\">") || !strings.Contains(page, "Пароль") {
+		h.t.Fatalf("default login page: %d", status)
+	}
+	if status, _, page := h.do("GET", "/login", "", nil, map[string]string{"Accept-Language": "en-US,en;q=0.9"}); status != http.StatusOK || !strings.Contains(page, "<html lang=\"en\">") || !strings.Contains(page, "Password") || !strings.Contains(page, "<button>Sign in</button>") || strings.Contains(page, "Войти") {
+		h.t.Fatalf("login page in English: %d", status)
+	}
+	b := h.browser()
+	rec := httptest.NewRecorder()
+	h.app.Sessions.Start(rec, httptest.NewRequest("GET", "/", nil), h.user.ID)
+	b.Jar.SetCookies(u(h.server.URL), rec.Result().Cookies())
+	// The switch returns to the page it was clicked on and remembers the choice.
+	req, _ := http.NewRequest("GET", h.server.URL+"/lang?l=en", nil)
+	req.Header.Set("Referer", h.server.URL+"/dashboard/connections")
+	res2, err := b.Do(req)
+	if err != nil || res2.StatusCode != http.StatusSeeOther || res2.Header.Get("Location") != "/dashboard/connections" || res2.StatusCode != http.StatusSeeOther {
+		h.t.Fatalf("switch: %v %v", err, res2)
+	}
+	res2.Body.Close()
+	var langCookie *http.Cookie
+	for _, c := range b.Jar.Cookies(u(h.server.URL)) {
+		if c.Name == "aifolio_lang" {
+			langCookie = c
+		}
+	}
+	if langCookie == nil || langCookie.Value != "en" {
+		t.Fatalf("the language cookie: %+v", langCookie)
+	}
+	if raw := res2.Header.Get("Set-Cookie"); !strings.Contains(raw, "HttpOnly") || !strings.Contains(raw, "SameSite=Lax") || !strings.Contains(raw, "Max-Age=") {
+		t.Fatalf("the language cookie attributes: %q", raw)
+	}
+	for path, want := range map[string][]string{
+		"/dashboard":             {"<html lang=\"en\">", "My artifacts", "Sign out", "English</a>", "Tokens are on the"},
+		"/dashboard/connections": {"New connection", "Create token", "codex"},
+		"/dashboard/audit":       {"Audit", "Token created"},
+		"/dashboard/artifacts/" + out.Artifact.ArtifactID: {"Revisions", "Public link", "Delete", "Copy"},
+	} {
+		status, _, page := h.send(b, "GET", path, nil)
+		for _, s := range want {
+			if status != http.StatusOK || !strings.Contains(page, s) {
+				t.Fatalf("%s lacks %q (status %d)", path, s, status)
+			}
+		}
+		if strings.Contains(page, "Аудит") || strings.Contains(page, "Выйти") {
+			t.Fatalf("%s still shows Russian after the switch", path)
+		}
+	}
+	// A foreign "back" is ignored; an unknown language means Russian.
+	if status, head, _ := h.send(b, "GET", "/lang?l=xx&back=https://evil.example/", nil); status != http.StatusSeeOther || !strings.HasPrefix(head.Get("Location"), "/") || strings.HasPrefix(head.Get("Location"), "//") {
+		t.Fatalf("switch with a foreign back: %d %s", status, head.Get("Location"))
+	}
+	if status, _, page := h.send(b, "GET", "/dashboard", nil); status != http.StatusOK || !strings.Contains(page, "<html lang=\"ru\">") {
+		t.Fatalf("an unknown language must fall back to Russian: %d", status)
+	}
+	// The reader's own decorations follow the browser: the reader host never
+	// sees the dashboard's cookie.
+	if status, _, page := h.do("GET", "/d/"+out.Artifact.ArtifactID+"/", "", nil, map[string]string{"Accept-Language": "en-GB"}); status != http.StatusOK || !strings.Contains(page, "Toggle theme") {
+		t.Fatalf("the reader page in English: %d", status)
+	}
+	if status, _, page := h.do("GET", "/d/"+out.Artifact.ArtifactID+"/", "", nil, nil); status != http.StatusOK || !strings.Contains(page, "Переключить тему") {
+		t.Fatalf("the reader page in Russian: %d", status)
+	}
+}
+
 // One form at a time: profile providers share the slot, and a link switches.
 // LDAP asks for the directory username, never for an email.
 func TestLoginPageForms(t *testing.T) {

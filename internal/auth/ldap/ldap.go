@@ -125,13 +125,17 @@ func (p *Provider) FormLogin() bool      { return true }
 
 // LoginForm draws the directory's form on the site login page: the username is
 // what the directory user filter matches, not an email address.
-func (p *Provider) LoginForm() auth.LoginForm {
+func (p *Provider) LoginForm(lang string) auth.LoginForm {
+	username, password, button := "Имя пользователя", "Пароль", "Войти"
+	if lang == "en" {
+		username, password, button = "Username", "Password", "Sign in"
+	}
 	return auth.LoginForm{
 		Fields: []auth.LoginField{
-			{Name: "username", Label: "Имя пользователя", Type: "text", Autocomplete: "username", Autofocus: true},
-			{Name: "password", Label: "Пароль", Type: "password", Autocomplete: "current-password"},
+			{Name: "username", Label: username, Type: "text", Autocomplete: "username", Autofocus: true},
+			{Name: "password", Label: password, Type: "password", Autocomplete: "current-password"},
 		},
-		Button: "Войти",
+		Button: button,
 	}
 }
 

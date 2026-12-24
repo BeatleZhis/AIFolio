@@ -4,6 +4,8 @@
 
 <h1 align="center">AIFolio</h1>
 
+<p align="center"><b>Русский</b> · <a href="README.en.md">English</a></p>
+
 <p align="center">Самохостящийся сервис, где агенты публикуют документы через MCP, а люди открывают их по постоянной ссылке.</p>
 
 <p align="center">

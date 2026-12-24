@@ -17,7 +17,7 @@ func TestOnboarding(t *testing.T) {
 	h.t = t
 	ctx := context.Background()
 
-	first, err := h.app.Onboard(ctx, h.user.ID)
+	first, err := h.app.Onboard(ctx, h.user.ID, "ru")
 	if err != nil || first.Reused || first.Artifact.Title != onboarding.Title {
 		t.Fatalf("first onboarding: %v %+v", err, first)
 	}
@@ -30,7 +30,7 @@ func TestOnboarding(t *testing.T) {
 		t.Fatalf("welcome page: %d %q", status, body[:min(len(body), 300)])
 	}
 
-	again, err := h.app.Onboard(ctx, h.user.ID)
+	again, err := h.app.Onboard(ctx, h.user.ID, "ru")
 	if err != nil || !again.Reused || again.Artifact.ID != first.Artifact.ID {
 		t.Fatalf("second onboarding must reuse: %v %+v", err, again)
 	}

@@ -5,6 +5,21 @@ baseURL = "https://beatlezhis.github.io/AIFolio/"
 title = "AIFolio"
 locale = "ru"
 defaultContentLanguage = "ru"
+# Two languages, one tree: an English page sits beside its Russian original
+# as <name>.en.md (Hugo's "translation by file name"); the Russian site keeps
+# its addresses, the English one lives under /en/. The theme draws the
+# language switch from the translations of the current page.
+[languages.ru]
+  title = "AIFolio"
+  label = "Русский"
+  weight = 1
+
+[languages.en]
+  title = "AIFolio"
+  label = "English"
+  weight = 2
+  [languages.en.params]
+    description = "AIFolio documentation: publishing AI documents through MCP, installation, operations"
 enableGitInfo = false
 disablePathToLower = true
 

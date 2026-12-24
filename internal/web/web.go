@@ -30,8 +30,8 @@ type Deps struct {
 	Providers []auth.LoginProvider
 	// DevLoginEmail enables GET /login/dev for that account (loopback only).
 	DevLoginEmail string
-	// Onboard publishes the welcome document for a user; idempotent, may be nil.
-	Onboard func(ctx context.Context, userID string) error
+	// Onboard publishes the welcome document for a user in the given language; idempotent, may be nil.
+	Onboard func(ctx context.Context, userID, lang string) error
 	// Limit bounds login attempts per client; nil means no limits.
 	Limit *ratelimit.Limiter
 	// Version is the build's version, shown in the header; "" or "dev" hides it.
@@ -56,6 +56,7 @@ func New(d Deps) (*Web, error) {
 				return id
 			}
 		},
+		"t": Lang.T,
 		"short": func(s string) string {
 			if len(s) > 8 {
 				return s[:8]
@@ -101,7 +102,7 @@ func (w *Web) Register(mux *http.ServeMux) {
 			if fl, ok := p.(auth.FormLogin); ok && fl.FormLogin() {
 				if err := w.d.Sessions.CheckCSRF(r); err != nil {
 					if _, ok := p.(auth.LoginFormProvider); ok {
-						w.loginPage(res, r, http.StatusForbidden, "Форма устарела. Откройте страницу входа заново.", p.Name())
+						w.loginPage(res, r, http.StatusForbidden, DetectLang(r).T("login.csrf_stale"), p.Name())
 						return
 					}
 					w.fail(res, r, err)
@@ -114,7 +115,7 @@ func (w *Web) Register(mux *http.ServeMux) {
 				if err := w.d.Limit.Allow(r.Context(), ratelimit.ScopeLogin, ratelimit.Key(nil, w.d.Limit.Client(r))); err != nil {
 					res.Header().Set("Retry-After", ratelimit.RetryAfter(err))
 					if _, ok := p.(auth.LoginFormProvider); ok {
-						w.loginPage(res, r, http.StatusTooManyRequests, "Слишком много попыток входа. Подождите и попробуйте снова.", p.Name())
+						w.loginPage(res, r, http.StatusTooManyRequests, DetectLang(r).T("login.rate_limited"), p.Name())
 						return
 					}
 					w.fail(res, r, err)
@@ -133,6 +134,7 @@ func (w *Web) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /dashboard/artifacts/{id}", w.page(w.detail))
 	mux.HandleFunc("GET /dashboard/connections", w.page(w.connections))
 	mux.HandleFunc("GET /dashboard/audit", w.page(w.audit))
+	mux.HandleFunc("GET /lang", w.setLang)
 	mux.HandleFunc("POST /dashboard/connections", w.post(w.createConnection))
 	mux.HandleFunc("POST /dashboard/connections/{id}/revoke", w.post(w.revokeConnection))
 	mux.HandleFunc("POST /dashboard/artifacts/{id}/delete", w.post(w.delete))
@@ -155,19 +157,6 @@ type loginSwitch struct {
 }
 
 // switchLabel names the link that leads to another login form.
-func switchLabel(provider string) string {
-	switch provider {
-	case "ldap":
-		return "Войти через LDAP"
-	case "password":
-		return "Войти с паролем"
-	case "oidc":
-		return "Войти через SSO (OIDC)"
-	default:
-		return "Войти через " + provider
-	}
-}
-
 type pageData struct {
 	DevLogin  bool
 	Title     string
@@ -188,11 +177,13 @@ type pageData struct {
 	Connections []connectionView
 	Audit       auditView
 	Version     string
-	Token       string
-	Label       string
-	ExpiresAt   string
-	Deleted     bool
-	Message     string
+	// Lang is the reader's language; the templates name message keys.
+	Lang      Lang
+	Token     string
+	Label     string
+	ExpiresAt string
+	Deleted   bool
+	Message   string
 	// RetainDays is how long a closed link can be restored (retention config).
 	RetainDays int
 }
@@ -222,7 +213,7 @@ func (w *Web) page(fill func(r *http.Request, p *auth.Principal, data *pageData)
 		if retain <= 0 {
 			retain = 30 * 24 * time.Hour
 		}
-		data := &pageData{User: user, CSRF: w.d.Sessions.EnsureCSRF(res, r), BaseURL: w.d.Cfg.PublicBaseURL,
+		data := &pageData{User: user, CSRF: w.d.Sessions.EnsureCSRF(res, r), BaseURL: w.d.Cfg.PublicBaseURL, Lang: DetectLang(r),
 			RetainDays: int(retain / (24 * time.Hour))}
 		name, err := fill(r, principalOf(user), data)
 		if err != nil {
@@ -269,21 +260,43 @@ func (w *Web) render(res http.ResponseWriter, status int, name string, data *pag
 }
 
 func (w *Web) fail(res http.ResponseWriter, r *http.Request, err error) {
-	status, title, msg := http.StatusInternalServerError, "Ошибка", "Запрос не удалось выполнить. Попробуйте позже."
+	lang := DetectLang(r)
+	status, title, msg := http.StatusInternalServerError, lang.T("err.title"), lang.T("err.generic")
 	if e, ok := domain.As(err); ok {
 		status = domain.HTTPStatus(err)
-		title = "Отказано"
+		title = lang.T("err.denied")
 		msg = e.Message
 		switch status {
 		case http.StatusNotFound:
-			title = "Не найдено"
+			title = lang.T("err.not_found")
 		case http.StatusPreconditionRequired, http.StatusConflict, http.StatusPreconditionFailed:
-			msg += ". Обновите страницу и повторите."
+			msg += lang.T("err.retry")
 		}
 	} else {
 		slog.ErrorContext(r.Context(), "dashboard request failed", "err", err)
 	}
-	w.render(res, status, "error", &pageData{Title: title, Message: msg, User: nil, CSRF: "", BaseURL: w.d.Cfg.PublicBaseURL})
+	w.render(res, status, "error", &pageData{Title: title, Message: msg, User: nil, CSRF: "", BaseURL: w.d.Cfg.PublicBaseURL, Lang: lang})
+}
+
+// setLang remembers the reader's language and returns to where they were.
+// The choice is a preference cookie: no account data, no CSRF surface.
+func (w *Web) setLang(res http.ResponseWriter, r *http.Request) {
+	lang := ParseLang(r.URL.Query().Get("l"))
+	if lang == "" {
+		lang = LangRU
+	}
+	http.SetCookie(res, &http.Cookie{Name: LangCookie, Value: string(lang), Path: "/", MaxAge: 365 * 24 * 3600,
+		HttpOnly: true, Secure: w.d.Sessions.Secure, SameSite: http.SameSiteLaxMode})
+	back := r.URL.Query().Get("back")
+	if back == "" || !strings.HasPrefix(back, "/") || strings.HasPrefix(back, "//") || strings.ContainsAny(back, "\\\r\n") {
+		back = "/"
+		if ref := r.Referer(); ref != "" {
+			if u, err := url.Parse(ref); err == nil && strings.HasPrefix(u.Path, "/") && !strings.HasPrefix(u.Path, "//") {
+				back = u.Path
+			}
+		}
+	}
+	http.Redirect(res, r, back, http.StatusSeeOther)
 }
 
 // dashboardJS is the one script the dashboard runs. The CSP admits it by
@@ -299,7 +312,7 @@ var b=t.closest?t.closest('[data-copy]'):null;
 if(!b)return;
 var f=document.getElementById(b.getAttribute('data-copy'));
 if(!f)return;
-var done=function(){var old=b.textContent;b.textContent='Скопировано';b.disabled=true;setTimeout(function(){b.textContent=old;b.disabled=false},1500)};
+var done=function(){var old=b.textContent;b.textContent=b.getAttribute('data-copied')||'';b.disabled=true;setTimeout(function(){b.textContent=old;b.disabled=false},1500)};
 var legacy=function(){f.select();try{document.execCommand('copy')}catch(x){}done()};
 if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(f.value).then(done,legacy)}else{legacy()}
 });
@@ -349,6 +362,7 @@ func (w *Web) login(res http.ResponseWriter, r *http.Request) {
 // back to the same form with a notice. External providers (oidc) stay buttons,
 // and the dev login stays a link.
 func (w *Web) loginPage(res http.ResponseWriter, r *http.Request, status int, notice, selected string) {
+	lang := DetectLang(r)
 	_, user, err := w.d.Sessions.Load(r)
 	next := sanitizeNext(r.PostFormValue("next"))
 	if next == "/dashboard" {
@@ -363,12 +377,12 @@ func (w *Web) loginPage(res http.ResponseWriter, r *http.Request, status int, no
 	providers := make([]string, 0, len(w.d.Providers))
 	for _, p := range w.d.Providers {
 		if form, ok := p.(auth.LoginFormProvider); ok {
-			variants = append(variants, loginForm{LoginForm: form.LoginForm(), Name: p.Name(), Action: p.CallbackPath()})
+			variants = append(variants, loginForm{LoginForm: form.LoginForm(string(lang)), Name: p.Name(), Action: p.CallbackPath()})
 			continue
 		}
 		providers = append(providers, p.Name())
 	}
-	data := &pageData{Title: "Вход", BaseURL: w.d.Cfg.PublicBaseURL, CSRF: w.d.Sessions.EnsureCSRF(res, r),
+	data := &pageData{Title: lang.T("login.title"), BaseURL: w.d.Cfg.PublicBaseURL, CSRF: w.d.Sessions.EnsureCSRF(res, r), Lang: lang,
 		DevLogin: w.d.DevLoginEmail != "", Providers: providers, Next: next, Flash: notice}
 	pick := -1
 	for i := range variants {
@@ -389,7 +403,7 @@ func (w *Web) loginPage(res http.ResponseWriter, r *http.Request, status int, no
 			if next != "/dashboard" {
 				u += "&next=" + url.QueryEscape(next)
 			}
-			data.OtherForms = append(data.OtherForms, loginSwitch{Label: switchLabel(variants[i].Name), URL: u})
+			data.OtherForms = append(data.OtherForms, loginSwitch{Label: switchLabel(lang, variants[i].Name), URL: u})
 		}
 	}
 	if err == nil {
@@ -407,7 +421,7 @@ func (w *Web) devLogin(res http.ResponseWriter, r *http.Request) {
 	}
 	user, err := w.d.Accounts.FindUser(r.Context(), w.d.DevLoginEmail)
 	if err != nil {
-		if user, err = w.d.Accounts.CreateUser(r.Context(), w.d.DevLoginEmail, "Локальный разработчик"); err != nil {
+		if user, err = w.d.Accounts.CreateUser(r.Context(), w.d.DevLoginEmail, DetectLang(r).T("login.dev_user_name")); err != nil {
 			w.fail(res, r, err)
 			return
 		}
@@ -428,7 +442,7 @@ func (w *Web) welcome(r *http.Request, user *domain.User) {
 	if w.d.Onboard == nil {
 		return
 	}
-	if err := w.d.Onboard(r.Context(), user.ID); err != nil {
+	if err := w.d.Onboard(r.Context(), user.ID, string(DetectLang(r))); err != nil {
 		slog.WarnContext(r.Context(), "onboarding failed", "user", user.ID, "err", err)
 	}
 }
@@ -449,7 +463,7 @@ func (w *Web) begin(res http.ResponseWriter, r *http.Request, p auth.LoginProvid
 	r.Header.Set("X-CSRF-Token", w.d.Sessions.EnsureCSRF(res, r))
 	if err := p.Begin(res, r, next); err != nil {
 		slog.ErrorContext(r.Context(), "login failed", "provider", p.Name(), "err", err)
-		w.fail(res, r, domain.E(domain.KindUnauthorized, "не удалось начать вход через %s", p.Name()))
+		w.fail(res, r, domain.E(domain.KindUnauthorized, "%s", strings.ReplaceAll(DetectLang(r).T("login.begin_failed"), "%s", p.Name())))
 	}
 }
 
@@ -460,14 +474,15 @@ func (w *Web) finish(res http.ResponseWriter, r *http.Request, p auth.LoginProvi
 		slog.WarnContext(r.Context(), "login rejected", "provider", p.Name(), "err", err)
 		if _, ok := p.(auth.LoginFormProvider); ok {
 			// Back to the forms, saying no more than the service knows.
-			notice := "Неверный логин или пароль."
+			lang := DetectLang(r)
+			notice := lang.T("login.bad_creds")
 			if p.Name() == "password" {
-				notice = "Неверный email или пароль. Пять неудач подряд блокируют аккаунт на 15 минут."
+				notice = lang.T("login.bad_creds_pw")
 			}
 			w.loginPage(res, r, http.StatusUnauthorized, notice, p.Name())
 			return
 		}
-		w.fail(res, r, domain.E(domain.KindUnauthorized, "вход не удался: %v", err))
+		w.fail(res, r, domain.E(domain.KindUnauthorized, "%s", strings.ReplaceAll(DetectLang(r).T("login.finish_failed"), "%v", err.Error())))
 		return
 	}
 	user, err := w.d.Accounts.Provision(r.Context(), *id)
@@ -582,7 +597,11 @@ func (w *Web) connections(r *http.Request, p *auth.Principal, data *pageData) (s
 		return "", err
 	}
 	for _, c := range conns {
-		data.Connections = append(data.Connections, connectionView{ID: c.ID, Label: c.Label, Kind: string(c.Kind),
+		label := c.Label
+		if c.Kind == domain.ConnectionSystem {
+			label = data.Lang.T("conn.system")
+		}
+		data.Connections = append(data.Connections, connectionView{ID: c.ID, Label: label, Kind: string(c.Kind),
 			CreatedAt: when(&c.CreatedAt), ExpiresAt: when(c.ExpiresAt), LastUsedAt: when(c.LastUsedAt)})
 	}
 	return "connections", nil
@@ -609,7 +628,8 @@ var errHandled = errors.New("response already written")
 func (w *Web) createdToken(r *http.Request, token, label string, expires time.Time) {
 	res := r.Context().Value(writerKey{}).(http.ResponseWriter)
 	_, user, _ := w.d.Sessions.Load(r)
-	w.render(res, http.StatusOK, "created", &pageData{Title: "Токен создан", User: user, CSRF: w.d.Sessions.EnsureCSRF(res, r), BaseURL: w.d.Cfg.PublicBaseURL,
+	lang := DetectLang(r)
+	w.render(res, http.StatusOK, "created", &pageData{Title: lang.T("created.title"), User: user, CSRF: w.d.Sessions.EnsureCSRF(res, r), BaseURL: w.d.Cfg.PublicBaseURL, Lang: lang,
 		Token: token, Label: label, ExpiresAt: when(&expires)})
 }
 
@@ -664,22 +684,8 @@ type auditView struct {
 	RetainDays int
 }
 
-var auditLabels = map[domain.AuditAction]string{
-	domain.AuditLogin:       "Вход",
-	domain.AuditClose:       "Удаление",
-	domain.AuditRestore:     "Восстановление",
-	domain.AuditRollback:    "Откат ревизии",
-	domain.AuditTokenCreate: "Выпуск токена",
-	domain.AuditTokenRevoke: "Отзыв токена",
-}
-
-var viaLabels = map[string]string{
-	"pat": "токен", "oauth": "OAuth", "session": "дашборд", "cli": "CLI",
-	"password": "пароль", "ldap": "LDAP", "oidc": "SSO", "dev": "dev-вход",
-}
-
 func (w *Web) audit(r *http.Request, p *auth.Principal, data *pageData) (string, error) {
-	data.Title = "Аудит"
+	data.Title = data.Lang.T("nav.audit.title")
 	action := domain.AuditAction(strings.TrimSpace(r.URL.Query().Get("action")))
 	if !domain.ValidAuditAction(action) {
 		action = ""
@@ -688,18 +694,13 @@ func (w *Web) audit(r *http.Request, p *auth.Principal, data *pageData) (string,
 	if err != nil {
 		return "", err
 	}
+	lang := data.Lang
 	view := auditView{Action: string(action), Filtered: action != "", Matched: total, RetainDays: int(w.d.Cfg.Retention.Audit / (24 * time.Hour))}
 	for _, a := range domain.AuditActions {
-		view.Options = append(view.Options, auditOption{Value: string(a), Label: auditLabels[a]})
+		view.Options = append(view.Options, auditOption{Value: string(a), Label: auditLabel(lang, a)})
 	}
 	for _, e := range entries {
-		v := auditEntryView{At: when(&e.At), Action: auditLabels[e.Action], TargetID: e.TargetID, Detail: e.Detail, Via: viaLabels[e.Via]}
-		if v.Action == "" {
-			v.Action = string(e.Action)
-		}
-		if v.Via == "" {
-			v.Via = e.Via
-		}
+		v := auditEntryView{At: when(&e.At), Action: auditLabel(lang, e.Action), TargetID: e.TargetID, Detail: e.Detail, Via: viaLabel(lang, e.Via)}
 		switch e.Action {
 		case domain.AuditClose, domain.AuditRestore, domain.AuditRollback:
 			v.TargetURL = "/dashboard/artifacts/" + e.TargetID
