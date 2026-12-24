@@ -93,7 +93,7 @@ counts "single" "$out" Deployment:1 PersistentVolumeClaim:1 Service:1 ConfigMap:
 for kind in ExternalSecret Cluster Role RoleBinding ServiceAccount Ingress HTTPRoute Gateway PodDisruptionBudget ServiceMonitor; do
   refuse "single" "$out" "kind: $kind"
 done
-expect "single" "$out" "image: ghcr.io/beatlezhis/aifolio-renderer:0.1.34"
+expect "single" "$out" "image: ghcr.io/beatlezhis/aifolio-renderer:0.1.35"
 # The maintenance pass is configured from values in both modes.
 expect "single" "$out" 'AIFOLIO_RETENTION_INTERVAL: "1h"'
 expect "single" "$out" 'AIFOLIO_RETENTION_CLOSED_ARTIFACTS: "720h"'
@@ -121,7 +121,7 @@ dash=$(rendered -f examples/single.yaml | awk '/^  aifolio.json: \|-/{f=1; next}
 printf '%s\n' "$dash" | python3 -c 'import json,sys; d=json.load(sys.stdin); ps=[p for p in d["panels"] if "targets" in p]; assert len(ps) >= 10, len(ps); assert d["uid"] == "aifolio"' || { echo "FAIL: dashboard json does not parse or lost panels" >&2; echo x >> "$fails"; }
 rout=$(rendered -f examples/single.yaml --set dashboards.enabled=false)
 refuse "dashboards off" "$rout" "aifolio.json"
-refuse "single" "$out" "image: ghcr.io/beatlezhis/aifolio:0.1.34"      # the single pod needs Quarto
+refuse "single" "$out" "image: ghcr.io/beatlezhis/aifolio:0.1.35"      # the single pod needs Quarto
 expect "single" "$out" 'args: ["serve", "--worker"]'
 expect "single" "$out" 'command: ["/usr/local/bin/aifolio"]'       # skips the renderer image's network-cutting ENTRYPOINT
 expect "single" "$out" 'AIFOLIO_BUILD_EXECUTOR: "local"'
@@ -258,8 +258,8 @@ expect "cluster" "$out" 'args: ["serve"]'
 refuse "cluster" "$out" "command:"                                    # the runtime image's ENTRYPOINT serves as is
 refuse "cluster" "$out" '"--worker"'
 expect "cluster" "$out" 'AIFOLIO_BUILD_EXECUTOR: "k8sjob"'
-expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_TRANSFER_IMAGE: "ghcr.io/beatlezhis/aifolio:0.1.34"'
-expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_RENDERER_IMAGE: "ghcr.io/beatlezhis/aifolio-renderer:0.1.34"'
+expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_TRANSFER_IMAGE: "ghcr.io/beatlezhis/aifolio:0.1.35"'
+expect "cluster" "$out" 'AIFOLIO_BUILD_K8S_RENDERER_IMAGE: "ghcr.io/beatlezhis/aifolio-renderer:0.1.35"'
 # The worker exports its own /metrics: port, env, service and ServiceMonitor.
 expect "cluster" "$out" 'AIFOLIO_WORKER_LISTEN_ADDR: ":9090"'
 expect "cluster" "$out" "containerPort: 9090"
